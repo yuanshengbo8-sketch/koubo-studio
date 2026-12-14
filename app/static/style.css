@@ -402,3 +402,14 @@ textarea.mono { font: 13px/1.7 var(--mono); }
   .tl-row { grid-template-columns: 1fr; gap: 0; }
   .steps.big li span { font-size: 11px; }
 }
+
+/* 访谈：Claude 问，你答 */
+.qa { padding: 14px 0; border-top: 1px solid var(--line); }
+.qa:first-of-type { border-top: 0; }
+.qa label { display: flex; gap: 10px; align-items: baseline; font-weight: 600; font-size: 16px; line-height: 1.5; }
+.qa .qn { flex: none; width: 22px; height: 22px; border-radius: 50%; background: var(--accent-soft); color: var(--link); font-size: 12px;
+  display: inline-grid; place-items: center; transform: translateY(-1px); }
+.qa .hint { margin: 4px 0 0 32px; font-size: 13px; color: var(--ink-3); line-height: 1.55; }
+.qa textarea { margin: 10px 0 0 32px !important; width: calc(100% - 32px) !important; }
+.qa.ro { padding: 10px 0; } .qa.ro b { display: block; margin-bottom: 4px; }
+@media (max-width: 900px) { .qa .hint, .qa textarea { margin-left: 0 !important; width: 100% !important; } }

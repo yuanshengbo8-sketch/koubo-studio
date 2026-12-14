@@ -24,6 +24,7 @@ SHOTS = [
     ("topic-dispatch.png", "#/topic/2", ".stage-card", "light", "demo"),
     ("topic-record.png", "#/topic/3", ".stage-card", "light", "demo"),
     ("topic-idea.png", "#/topic/4", ".stage-card", "light", "demo"),
+    ("topic-interview.png", "#/topic/13", ".qa", "light", "demo"),
     ("topic-publish.png", "#/topic/5", ".stage-card", "light", "demo"),
     ("topic-problem.png", "#/topic/6", ".stage-card", "light", "demo"),
     ("topic-done.png", "#/topic/8", ".stage-card", "light", "demo"),

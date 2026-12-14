@@ -89,10 +89,19 @@ def act(t, action, b):
         if st != stage or (statuses and ss not in statuses):
             raise Refused(f"现在在「{STAGE_NAMES[st]}」这一关，这个按钮用不了。刷新一下页面看看")
 
-    if action == "send_script":          # 选题 → 派给 Claude 写脚本（也用于「让 Claude 改脚本」）
+    if action == "send_interview":       # 选题 → 让 Claude 先问我几个问题（为什么做、痛点是什么），问清楚再写稿
+        need("idea")
+        if "answers" in b:
+            save_answers(t, b["answers"])
+        db.update(tid, status="claude", feedback=note, problem="")
+        db.log(tid, "me", "请 Claude 先问我几个问题" if not t["interview"] else "请 Claude 再多问几个")
+    elif action == "send_script":        # 选题 → 派给 Claude 写脚本（也用于「让 Claude 改脚本」）
         if st == "idea":
-            if not (t["idea"] or "").strip():
-                raise Refused("先写几句你的想法，Claude 才知道要讲什么")
+            if "answers" in b:
+                t = save_answers(t, b["answers"])
+            answered = [x for x in t["interview"] if (x.get("a") or "").strip()]
+            if not (t["idea"] or "").strip() and not answered:
+                raise Refused("先写几句你的想法，或者回答 Claude 的提问，它才知道要讲什么")
         else:
             need("script", "review", "problem")
         db.update(tid, stage="script", status="claude", feedback=note, problem="")
@@ -153,13 +162,23 @@ def act(t, action, b):
         if st in ("idea",):
             raise Refused("已经是第一关了")
         prev = order[order.index(st) - 1]
-        status = {"idea": "todo", "script": "review" if t["script"] else "todo", "record": "todo",
+        status = {"idea": "review" if t["interview"] else "todo", "script": "review" if t["script"] else "todo", "record": "todo",
                   "edit": "review" if t["edit_result"] else "todo", "publish": "review"}[prev]
         db.update(tid, stage=prev, status=status, problem="", publish_go=0, done_at=None)
         db.log(tid, "me", f"退回到「{STAGE_NAMES[prev]}」")
     else:
         raise Refused("未知操作")
     return db.get(tid)
+
+
+def save_answers(t, answers):
+    """把用户对访谈问题的回答存进去（按顺序对应）。"""
+    iv = [dict(x) for x in t["interview"]]
+    for i, a in enumerate(answers or []):
+        if i < len(iv):
+            iv[i]["a"] = str(a or "")[:5000]
+    db.update(t["id"], interview=iv)
+    return db.get(t["id"])
 
 
 def save_copy(t, publish):
@@ -196,6 +215,16 @@ def claude(t, kind, b):
         db.update(tid, status="problem", problem=msg[:3000])
         db.log(tid, "claude", f"卡住了：{msg}")
         diag.log(f"选题 #{tid} 在 {st} 关卡住")
+        return db.get(tid)
+    if kind == "questions":
+        need("idea")
+        qs = [x for x in (b.get("questions") or []) if isinstance(x, dict) and str(x.get("q") or "").strip()]
+        if not 2 <= len(qs) <= 6:
+            raise Refused("questions 要 2–6 个，每个是 {\"q\": \"问题\", \"why\": \"为什么问 / 可以怎么答的提示\"}")
+        kept = [x for x in t["interview"] if (x.get("a") or "").strip()]   # 已经答过的留着，新问题接在后面
+        iv = kept + [{"q": str(x["q"]).strip()[:500], "why": str(x.get("why") or "").strip()[:500], "a": ""} for x in qs]
+        db.update(tid, interview=iv, status="review", problem="")
+        db.log(tid, "claude", f"问了你 {len(qs)} 个问题，等你回答")
         return db.get(tid)
     if kind == "script":
         need("script")
@@ -253,7 +282,7 @@ def claude(t, kind, b):
         if done:
             db.log(tid, "app", "所有平台都发完了")
         return db.get(tid)
-    raise Refused("未知操作：可以用 start / note / problem / script / avatar / edit / copy / published")
+    raise Refused("未知操作：可以用 start / note / problem / questions / script / avatar / edit / copy / published")
 
 
 def add_lesson(text):
@@ -310,7 +339,7 @@ def _post_help(base, tid):
 def task_text(t, base):
     tid, st, ss = t["id"], t["stage"], t["status"]
     head = f"# 口播工作台 · 选题 #{tid}「{t['title']}」\n\n当前关卡：{STAGE_NAMES[st]}（状态 {ss}）\n"
-    if ss not in ("claude", "problem") or st in ("idea", "done"):
+    if ss not in ("claude", "problem") or st == "done":
         return head + "\n这个选题现在**不需要你做什么**（在等用户）。告诉用户这一点就好。\n"
     head += _memory()
     idea = f"\n## 用户的想法\n\n{t['idea'] or '（没写）'}\n"
@@ -318,12 +347,42 @@ def task_text(t, base):
     prob = f"\n## 上次卡住的问题\n\n{t['problem']}\n\n用户已经处理过了，接着做。\n" if t["problem"] else ""
     s = config.load()
 
+    qa = ""
+    if t["interview"]:
+        qa = "\n## 访谈（用户亲口回答的，写稿最重要的依据）\n\n" + "\n\n".join(
+            f"**问：{x['q']}**\n答：{(x.get('a') or '').strip() or '（没答）'}" for x in t["interview"]) + "\n"
+
+    if st == "idea":
+        return head + idea + qa + fb + prob + f"""
+## 你要做的：先采访用户，**这一步不写脚本**
+
+用户给了一个选题。动笔之前，你要像一个好编导一样先把他问清楚：稿子抓不抓人，取决于他自己的动机和经历，这些只有他知道，不能替他编。
+
+问 3–5 个问题，交回工作台，用户会在工作台里一条一条回答。要求：
+
+- **围绕这个选题来问，不要问放之四海皆准的套话。** 先读上面用户已经写的想法，已经说清楚的不要再问
+- 一定要覆盖这三件事（已经知道的除外）：
+  1. **为什么**：他为什么要做这件事 / 讲这个话题？当时遇到了什么事？
+  2. **痛点**：这解决的是谁的什么麻烦？没有它的时候，那个人是怎么凑合的、有多难受？
+  3. **故事和细节**：过程里有什么具体的经历、数字、翻车、意外，是别人讲不出来的？
+- 其余可以问：想讲给谁听、希望观众看完做什么、有没有一句他自己常说的话
+- 每个问题一句大白话，像朋友聊天，一次只问一件事。不要用「请阐述」「核心价值」这种词
+- 每个问题配一句 `why`：告诉他为什么问这个，或者给一个「可以这样答」的例子，让他好开口
+- 涉及事实的地方（是不是他自己做的、数据是多少）如果拿不准，直接问，不要猜
+
+交回：`questions`，body 是 `{{"questions": [{{"q": "问题", "why": "提示"}}, ...]}}`
+交完就停下，告诉用户去工作台回答。用户答完会再派一张写脚本的单。
+""" + _post_help(base, tid)
+
     if st == "script":
         prev = f"\n## 上一版脚本\n\n{t['script']}\n" if t["script"] else ""
-        return head + idea + fb + prob + prev + f"""
+        return head + idea + qa + fb + prob + prev + f"""
 ## 你要做的：写一份口播「拍剪脚本」
 
-用户是做口播 / 知识分享的博主，痛点是「稿子不够抓人」。按这个顺序做：
+用户是做口播 / 知识分享的博主，痛点是「稿子不够抓人」。
+
+**稿子要从访谈里长出来**：钩子、例子、故事尽量用用户亲口说的经历和原话，不要用说明书式的功能介绍顶替。
+访谈和想法里没有的事实不要编；确实需要但不知道的，写进「自审」最后的「需要你确认」里。按这个顺序做：
 
 1. **钩子**：先写 3 个不同风格的开头（反常识 / 代价型 / 直击痛点 / 悬念型 里挑），标出你推荐哪个、为什么
 2. **口播稿**：按段落写，每段一个意思。全部写成口语：短句、好念、不用书面词。整条控制在 60–120 秒（约 250–450 字），除非用户另说

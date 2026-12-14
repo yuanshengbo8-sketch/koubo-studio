@@ -81,7 +81,7 @@ const GUIDE = {
       doneBody: () => `<p class="muted">仓库里已经有 ${STATE.stats.total} 个选题了。</p>`,
       done: (S) => S.stats.total > 0 },
     { k: "send", title: "派第一张单给 Claude",
-      body: () => `<p class="muted">点开一个选题，写几句想法，点「生成拍剪脚本」。工作台会给你一句话，复制粘贴到 Claude 的对话框里，它写完脚本会自动交回来等你确认。</p>
+      body: () => `<p class="muted">点开一个选题，写一两句想法，点「让 Claude 先问我几个问题」。工作台会给你一句话，复制粘贴到 Claude 的对话框里。它会把问题交回工作台，你答完，它再写脚本。</p>
         <p class="muted small">之后每一关都是这样：工作台派单 → Claude 干活 → 你确认 → 下一关。</p>
         <a class="btn" href="#/home">去选题仓库 →</a>`,
       doneBody: () => `<p class="muted">已经派出过单了。</p>`,
@@ -123,9 +123,10 @@ const stageIdx = (s) => (s === "done" ? STAGES.length : STAGES.findIndex((x) => 
 function statusOf(t) {
   if (t.stage === "done") return { k: "ok", text: "已发布" };
   if (t.status === "problem") return { k: "bad", text: "卡住了，需要你帮忙" };
-  if (t.status === "claude") return { k: "info", text: "等 Claude 接单 · " + STAGE_FULL[t.stage] };
+  if (t.status === "claude") return { k: "info", text: t.stage === "idea" ? "等 Claude 来提问" : "等 Claude 接单 · " + STAGE_FULL[t.stage] };
+  if (t.stage === "idea" && t.status === "review") return { k: "warn", text: "Claude 问了你几个问题" };
   if (t.status === "review") return { k: "warn", text: { script: "脚本等你确认", record: "素材等你确认", edit: "成片等你确认", publish: "文案等你确认" }[t.stage] || "等你确认" };
-  return { k: "todo", text: { idea: "写下想法，派给 Claude", record: "等你录视频" }[t.stage] || "等你处理" };
+  return { k: "todo", text: { idea: "写下想法，让 Claude 先问你", record: "等你录视频" }[t.stage] || "等你处理" };
 }
 const stepper = (t, big) => `<ol class="steps${big ? " big" : ""}" aria-label="进度：${esc(STAGE_FULL[t.stage])}">${STAGES.map(([k, n], i) => {
   const cur = stageIdx(t.stage);
@@ -222,7 +223,7 @@ async function renderHome() {
 
 /* ---------------------------------------------------------------- 选题详情：一关一关往下走 */
 let TOPIC = null, topicKey = "", editingScript = false;
-const topicSig = (t) => [t.updated_at, t.stage, t.status, t.files["素材"].length, t.files["成片"].length, t.events.length].join("|");
+const topicSig = (t) => [t.stage, t.status, t.interview.length, t.script.length, t.files["素材"].length, t.files["成片"].length, t.events.length].join("|");
 const typing = () => { const a = document.activeElement; return a && /^(TEXTAREA|INPUT)$/.test(a.tagName) && a.type !== "checkbox" && a.value; };
 
 function dispatchCard(t, what, sub) {
@@ -278,12 +279,26 @@ const readCopy = () => Object.fromEntries($$(".plat").map((el) => [el.dataset.p,
 function stageHtml(t) {
   const { stage: st, status: ss } = t;
   if (st !== "done" && ss === "problem") return problemCard(t);
+  if (st === "idea" && ss === "claude") return dispatchCard(t, "请 Claude 先问你几个问题", "复制下面这句话，粘贴到 Claude 的对话框里。它会看你写的想法，然后把想问你的问题交回这里，你在这一页回答。");
+  if (st === "idea" && ss === "review" && t.interview.length) { const left = t.interview.filter((x) => !(x.a || "").trim()).length; return `<section class="card stage-card">
+      <h2>动笔之前，Claude 想先问你几个问题</h2>
+      <p class="muted">像跟朋友聊天一样答就行，想到什么写什么，不用组织语言。答得越具体（当时的事、原话、数字），稿子越像你。不想答的可以空着。</p>
+      ${t.interview.map((x, i) => `<div class="qa"><label for="ans${i}"><span class="qn">${i + 1}</span>${esc(x.q)}</label>
+        ${x.why ? `<div class="hint">${esc(x.why)}</div>` : ""}
+        <textarea id="ans${i}" data-ans="${i}" rows="3" placeholder="写在这里…">${esc(x.a || "")}</textarea></div>`).join("")}
+      <div class="row" style="margin-top:6px"><button class="btn primary" data-do="send_script">${ico("send")}答完了，生成拍剪脚本</button>
+        <button class="btn" data-do="send_interview">再多问我几个</button><span class="small muted" id="saved">${left ? `还有 ${left} 个没答` : "都答了"}</span></div>
+      <details class="fb"><summary>补充几句想法，或者改一下发布平台</summary>
+        <textarea id="idea" rows="4" placeholder="问题没问到、但你想讲的，写在这里">${esc(t.idea)}</textarea>
+        <div class="field"><label>这条准备发到</label>${platChecks(t)}</div></details>
+    </section>`; }
   if (st === "idea") return `<section class="card stage-card">
       <h2>先说说你的想法</h2>
-      <p class="muted">不用写得很好，像跟朋友说话一样：想讲什么、为什么想讲、有什么例子或亲身经历。写得越具体，脚本越像你。</p>
-      <div class="field"><textarea id="idea" rows="7" placeholder="比如：我发现很多人做口播，开头都在自我介绍，3 秒就被划走了。我想讲 3 个我自己试过有用的开头……">${esc(t.idea)}</textarea></div>
+      <p class="muted">写一两句就够：想讲什么。剩下的不用你自己想，Claude 会先来问你几个问题（为什么想做、解决谁的什么麻烦、有什么亲身经历），问清楚了再动笔。</p>
+      <div class="field"><textarea id="idea" rows="5" placeholder="比如：我做了一个帮人找 AI 短剧的小工具，想介绍一下。">${esc(t.idea)}</textarea></div>
       <div class="field"><label>这条准备发到</label>${platChecks(t)}</div>
-      <div class="row"><button class="btn primary" data-do="send_script">${ico("send")}生成拍剪脚本（派给 Claude）</button><span class="small muted" id="saved"></span></div>
+      <div class="row"><button class="btn primary" data-do="send_interview">${ico("send")}让 Claude 先问我几个问题</button>
+        <button class="btn ghost" data-do="send_script">想法已经写得很全了，直接写脚本</button><span class="small muted" id="saved"></span></div>
     </section>`;
   if (st === "script" && ss === "claude") return dispatchCard(t, "写拍剪脚本");
   if (st === "script") return `<section class="card stage-card">
@@ -347,6 +362,7 @@ function paintTopic() {
     <div class="card steps-card">${stepper(t, true)}</div>
     ${stageHtml(t)}
     ${showScript ? `<details class="card fold" ${t.stage === "record" ? "open" : ""}><summary><h2>拍剪脚本</h2></summary><div class="md">${md(t.script)}</div></details>` : ""}
+    ${t.stage !== "idea" && t.interview.length ? `<details class="card fold"><summary><h2>访谈：Claude 问，你答</h2></summary>${t.interview.map((x) => `<div class="qa ro"><b>${esc(x.q)}</b><p class="pre">${esc((x.a || "").trim() || "（没答）")}</p></div>`).join("")}</details>` : ""}
     ${t.stage !== "idea" && t.idea ? `<details class="card fold"><summary><h2>最初的想法</h2></summary><p class="pre">${esc(t.idea)}</p></details>` : ""}
     <details class="card fold" open><summary><h2>经过</h2></summary>
       <div class="tl">${t.events.map((e) => `<div class="tl-row ${e.who}"><span class="small muted">${fmtTime(e.at)}</span><b>${{ me: "你", claude: "Claude", app: "工作台" }[e.who] || e.who}</b><span>${esc(e.text)}</span></div>`).join("")}</div></details>
@@ -364,6 +380,12 @@ function bindTopic() {
   $("#tTitle").onblur = async (e) => { const v = e.target.textContent.trim(); if (v && v !== t.title) { await save({ title: v }); t.title = v; toast("标题改好了"); } else e.target.textContent = t.title; };
   $("#tTitle").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); e.target.blur(); } };
   if ($("#idea")) $("#idea").onblur = async (e) => { if (e.target.value !== t.idea) { await save({ idea: e.target.value }); t.idea = e.target.value; $("#saved").textContent = "想法已保存"; } };
+  const answers = () => $$("[data-ans]").map((x) => x.value);
+  $$("[data-ans]").forEach((a) => (a.onblur = async () => {
+    const i = +a.dataset.ans; if (a.value === (t.interview[i].a || "")) return;
+    await save({ answers: answers() }); t.interview[i].a = a.value;
+    const left = answers().filter((v) => !v.trim()).length; $("#saved").textContent = "已保存 · " + (left ? `还有 ${left} 个没答` : "都答了");
+  }));
   $$("[data-plat]").forEach((c) => (c.onchange = async () => {
     const plats = $$("[data-plat]").filter((x) => x.checked).map((x) => x.dataset.plat);
     try { await save({ platforms: plats }); t.platforms = plats; } catch (err) { toast(err.message); c.checked = true; }
@@ -379,7 +401,10 @@ function bindTopic() {
       await api(`/api/topics/${t.id}/action`, { action: "delete" }); await refresh(); location.hash = "#/home"; return;
     }
     if (act === "back") { if (!confirm("退回上一关？已经做好的内容都还在。")) return; return topicAct("back"); }
-    if (act === "send_script") { await save({ idea: $("#idea").value }); return topicAct("send_script"); }
+    if (act === "send_script" || act === "send_interview") {
+      if (t.stage === "idea") { await save({ idea: $("#idea").value }); return topicAct(act, $$("[data-ans]").length ? { answers: answers() } : {}); }
+      return topicAct(act);
+    }
     if (act === "approve_script") { const body = editingScript ? { script: $("#scriptEdit").value } : {}; editingScript = false; return topicAct("approve_script", body); }
     if (act === "approve_publish") return topicAct("approve_publish", { publish: readCopy() });
     if (act === "redo") {

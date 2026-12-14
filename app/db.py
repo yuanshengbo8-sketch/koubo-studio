@@ -46,8 +46,8 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS events_topic ON events(topic_id);
 """
 # 以后加字段写在这里：老用户的数据库启动时自动补上，不用他们做任何事
-EXTRA_COLUMNS = {}
-JSON_FIELDS = ("edit_result", "publish")
+EXTRA_COLUMNS = {"interview": "TEXT NOT NULL DEFAULT '[]'"}   # 写稿前的访谈：[{q, why, a}]
+JSON_FIELDS = ("edit_result", "publish", "interview")
 
 _local = threading.local()
 _write_lock = threading.Lock()
@@ -79,9 +79,11 @@ def _row(r):
     d = dict(r)
     for f in JSON_FIELDS:
         try:
-            d[f] = json.loads(d[f] or "{}")
-        except ValueError:
+            d[f] = json.loads(d.get(f) or "{}")
+        except (ValueError, TypeError):
             d[f] = {}
+    if not isinstance(d.get("interview"), list):
+        d["interview"] = []
     d["platforms"] = [p for p in (d["platforms"] or "").split(",") if p]
     return d
 

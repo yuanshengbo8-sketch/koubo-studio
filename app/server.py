@@ -263,6 +263,8 @@ class Handler(BaseHTTPRequestHandler):
                         return self._err("至少选一个平台")
                     f["platforms"] = plats
                 db.update(t["id"], **f)
+                if "answers" in b:
+                    workflow.save_answers(db.get(t["id"]), b["answers"])
                 if "publish" in b:
                     workflow.save_copy(db.get(t["id"]), b["publish"])
                 return self._json(db.get(t["id"]))
