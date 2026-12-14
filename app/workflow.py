@@ -256,6 +256,35 @@ def claude(t, kind, b):
     raise Refused("未知操作：可以用 start / note / problem / script / avatar / edit / copy / published")
 
 
+def add_lesson(text):
+    """Claude 复盘后记一条经验。只留最近 40 条，免得越来越长。"""
+    text = " ".join(str(text or "").split())[:300]
+    if len(text) < 6:
+        raise Refused("text 太短：写一句具体的、下次能照着做的经验")
+    lines = [x for x in config.load().get("lessons", "").splitlines() if x.strip()]
+    lines.append(f"- {time.strftime('%m-%d')} {text}")
+    config.save({"lessons": "\n".join(lines[-40:])})
+    return {"saved": True, "count": len(lines[-40:])}
+
+
+def _memory():
+    s = config.load()
+    out = ""
+    if s.get("style_notes", "").strip():
+        out += f"\n## 用户的风格（每条视频都要遵守）\n\n{s['style_notes'].strip()}\n"
+    if s.get("lessons", "").strip():
+        out += f"\n## 经验本（以前踩过的坑，别再犯）\n\n{s['lessons'].strip()}\n"
+    return out
+
+
+LESSON_HELP = """
+## 做完后：记一条经验
+
+如果这次用户的修改意见，或者你自己踩的坑，**下次别的选题也用得上**（比如「开头不要自我介绍」「字幕不要挡脸」「某个工具要先做某一步」），
+记进经验本：`POST {base}/api/claude/lesson`，body `{{"text": "一句具体的、能照着做的话"}}`。只对这一条视频有用的不要记。
+"""
+
+
 # ---------------------------------------------------------------- 派单说明（给 Claude 读的）
 def instruction(t, base):
     """一句话，用户复制后粘贴给 Claude。"""
@@ -283,6 +312,7 @@ def task_text(t, base):
     head = f"# 口播工作台 · 选题 #{tid}「{t['title']}」\n\n当前关卡：{STAGE_NAMES[st]}（状态 {ss}）\n"
     if ss not in ("claude", "problem") or st in ("idea", "done"):
         return head + "\n这个选题现在**不需要你做什么**（在等用户）。告诉用户这一点就好。\n"
+    head += _memory()
     idea = f"\n## 用户的想法\n\n{t['idea'] or '（没写）'}\n"
     fb = f"\n## 用户这次的修改意见（最重要，优先照这个改）\n\n{t['feedback']}\n" if t["feedback"] else ""
     prob = f"\n## 上次卡住的问题\n\n{t['problem']}\n\n用户已经处理过了，接着做。\n" if t["problem"] else ""
@@ -299,12 +329,13 @@ def task_text(t, base):
 2. **口播稿**：按段落写，每段一个意思。全部写成口语：短句、好念、不用书面词。整条控制在 60–120 秒（约 250–450 字），除非用户另说
 3. **拍摄提示**：每段配一句怎么拍（景别、表情、手势、要不要停顿）。录制方式是「说错了停一下、整句重说」，后期会自动去掉重复的那遍
 4. **剪辑提示**：每段标出要强调的字幕关键词、适合的 B-roll / 动画 / 音效
-5. **自己审一遍**：扮演一个手指随时要划走的观众，列出 3 处最可能让人划走的地方，并在稿子里直接改掉
+5. **请一个新的审稿人审一遍**：写完后开一个全新的子代理（它没看过你的思路，不会被带偏），只把稿子给它，让它扮演手指随时要划走的观众，
+   指出 3 处最可能让人划走的地方、哪句不像人话。你再照着改。没法开子代理就自己审，但要在「自审」里说明
 6. 最后一行写预计时长
 
 用 Markdown 写，结构：`## 开头（3 选 1）` `## 口播稿（分段，每段带 拍：/ 剪：）` `## 自审` `## 预计时长`。
 写完交回：`script`，body 是 `{{"script": "<整份 Markdown>"}}`
-""" + _post_help(base, tid)
+""" + _post_help(base, tid) + (LESSON_HELP.format(base=base) if t["feedback"] else "")
 
     if st == "record":
         raw = folder(t, create=True) / RAW
@@ -346,11 +377,12 @@ def task_text(t, base):
 2. 新建 ChatCut 项目，名字叫「口播工作台 #{tid} {t['title']}」，把上面的素材导入（导入方法看 `chatcut:asset-import`）
 3. 粗剪：按脚本的顺序，去掉口误、重复说的句子（保留最后一遍好的）、口癖和长停顿
 4. 包装：按脚本里的「剪：」提示加字幕（关键词强调）、需要的 B-roll 或动画；竖屏 9:16
-5. 导出成片，**存到 `{out}`**，文件名用 `成片.mp4`（已有就加版本号，比如 `成片-v2.mp4`）
-6. 交回：`edit`，body 是 `{{"final_file": "<成片完整路径>", "chatcut_url": "<ChatCut 项目链接>", "summary": "<剪了什么、去掉了什么、哪里需要用户特别看一眼>"}}`
+5. 交之前先像观众一样看一遍：抽看成片的画面（开头 3 秒、每个包装出现的地方、结尾），检查字幕有没有挡脸、有没有错字、有没有黑屏或跳帧。有条件就让一个新的子代理来看
+6. 导出成片，**存到 `{out}`**，文件名用 `成片.mp4`（已有就加版本号，比如 `成片-v2.mp4`）
+7. 交回：`edit`，body 是 `{{"final_file": "<成片完整路径>", "chatcut_url": "<ChatCut 项目链接>", "summary": "<剪了什么、去掉了什么、哪里需要用户特别看一眼>"}}`
 
 ChatCut 没登录、导入失败、导出失败这类事，不要绕过去，发 `problem` 告诉用户。
-""" + _post_help(base, tid)
+""" + _post_help(base, tid) + LESSON_HELP.format(base=base)
 
     if st == "publish":
         names = "、".join(config.PLATFORMS[p] for p in t["platforms"])
@@ -407,7 +439,8 @@ ChatCut 没登录、导入失败、导出失败这类事，不要绕过去，发
 
 - 发完一个平台就交一次：`published`，body 是 `{{"platform": "douyin", "url": "<作品链接，拿不到就留空>"}}`
 - 没登录、要验证码、要人脸、上传失败：发 `problem`，请用户处理，不要自己去输密码或验证码
-""" + _post_help(base, tid)
+- 全部发完后做一次复盘：这条从脚本到发布，哪里返工了、为什么。值得留下的记进经验本
+""" + _post_help(base, tid) + LESSON_HELP.format(base=base)
     return head + "\n这个选题现在不需要你做什么。\n"
 
 

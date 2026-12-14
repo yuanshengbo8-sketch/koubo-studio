@@ -106,6 +106,13 @@ with _demo.Server(PORT, data):
     C("published", {"platform": "douyin", "url": "https://example.com/1"}); C("published", {"platform": "xiaohongshu"})
     check("没发完不算完成", _demo.call(PORT, f"/api/topics/{tid}")["stage"] == "publish")
     check("三个平台都发完就是已发布", C("published", {"platform": "x"})["stage"] == "done")
+    _demo.call(PORT, "/api/settings", {"style_notes": "开头不自我介绍"})
+    check("Claude 能往经验本里记一条", _demo.call(PORT, "/api/claude/lesson", {"text": "字幕不要挡住脸，放在下三分之一"}).get("saved") is True)
+    t2 = _demo.call(PORT, "/api/topics", {"title": "第二个", "idea": "试试经验本"})["id"]
+    _demo.call(PORT, f"/api/topics/{t2}/action", {"action": "send_script"})
+    tx = text(f"/api/claude/task/{t2}")
+    check("风格和经验会带进下一张单", "开头不自我介绍" in tx and "字幕不要挡住脸" in tx)
+    _demo.call(PORT, f"/api/topics/{t2}/action", {"action": "delete"})
     check("搜索能找到", len(_demo.call(PORT, "/api/topics?q=%E5%86%92%E7%83%9F")) == 1)
     st = _demo.call(PORT, "/api/state")["stats"]
     check("统计跟着变", st["total"] == 1 and st["done"] == 1, str(st))

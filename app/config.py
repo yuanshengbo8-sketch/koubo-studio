@@ -18,6 +18,8 @@ DEFAULTS = {
     "media_confirmed": False, # 用户在新手引导里确认过存放位置
     "x_lang": "zh+en",        # X 文案语言：zh / en / zh+en
     "default_platforms": "douyin,xiaohongshu,x",
+    "style_notes": "",        # 我的风格：我是谁、讲给谁听、说话的感觉、字幕和包装的喜好（每张单都会带上）
+    "lessons": "",            # 经验本：Claude 每次复盘记下的教训，一行一条（每张单都会带上）
 }
 PLATFORMS = {"douyin": "抖音", "xiaohongshu": "小红书", "x": "X"}
 

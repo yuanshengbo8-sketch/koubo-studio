@@ -287,6 +287,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(workflow.act(t, b.get("action"), b))
             except workflow.Refused as e:
                 return self._err(str(e))
+        if path == "/api/claude/lesson":
+            try:
+                return self._json(workflow.add_lesson(b.get("text")))
+            except workflow.Refused as e:
+                return self._err(str(e))
         m = re.fullmatch(r"/api/claude/(\d+)/([a-z]+)", path)
         if m:
             t = db.get(int(m.group(1)))

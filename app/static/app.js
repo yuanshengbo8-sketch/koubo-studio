@@ -466,6 +466,16 @@ function renderSettings() {
       <h3 style="margin-top:22px">X（推特）文案用什么语言</h3>
       <div class="seg" id="xLang" style="margin-top:8px">${[["zh", "中文"], ["en", "英文"], ["zh+en", "中文 + 一句英文"]].map(([v, t]) => `<button data-v="${v}" class="${s.x_lang === v ? "on" : ""}">${t}</button>`).join("")}</div>
     </div>
+    <div class="card stage-card" id="memCard" style="margin-top:20px">
+      <h2>我的风格和经验本</h2>
+      <p class="muted">这两段话会附在每一张派给 Claude 的单子上，所以它每次都记得，不用你重复说。</p>
+      <div class="field"><label for="styleNotes">我的风格</label>
+        <textarea id="styleNotes" rows="5" placeholder="比如：我是做 AI 工具分享的，讲给刚入门的上班族听。说话直接、不端着、爱举自己的例子。开头不自我介绍。字幕用大号白字黄色强调，不要花哨转场。每条 60–90 秒。">${esc(s.style_notes)}</textarea></div>
+      <div class="field"><label for="lessons">经验本</label>
+        <textarea id="lessons" rows="6" placeholder="Claude 每做完一条会把值得记住的教训写在这里，一行一条。你也可以自己加、自己删。">${esc(s.lessons)}</textarea>
+        <div class="hint">最多保留最近 40 条。</div></div>
+      <div class="row"><button class="btn" id="memSave">保存</button></div>
+    </div>
     <div class="card" id="backupCard" style="margin-top:20px">
       <h2>备份与恢复</h2>
       <p class="muted">换电脑、重装系统前，下载一份备份（里面是选题、脚本、文案和设置；<b>视频文件不在备份里</b>，请自己拷贝视频文件夹）；到新电脑上装好程序，在这里恢复就行。平时也建议隔一段时间存一份到网盘。</p>
@@ -490,6 +500,10 @@ function renderSettings() {
   $("#mediaSave").onclick = async () => {
     try { await api("/api/settings", { media_root: $("#mediaRoot").value.trim(), media_confirmed: true }); await refresh(); renderSettings(); toast("改好了"); }
     catch (err) { toast(err.message, 5000); }
+  };
+  $("#memSave").onclick = async () => {
+    try { await api("/api/settings", { style_notes: $("#styleNotes").value, lessons: $("#lessons").value }); await refresh(); toast("保存好了，下一张单就会带上"); }
+    catch (err) { toast(err.message); }
   };
   $("#xLang").onclick = async (e) => { const b = e.target.closest("button"); if (!b) return; await api("/api/settings", { x_lang: b.dataset.v }); await refresh(); renderSettings(); };
   if ($("#bkKeys")) $("#bkKeys").onchange = (e) => ($("#bkDown").href = "/api/backup" + (e.target.checked ? "?keys=1" : ""));
