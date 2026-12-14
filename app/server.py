@@ -276,10 +276,16 @@ class Handler(BaseHTTPRequestHandler):
                 if "publish" in b:
                     workflow.save_copy(db.get(t["id"]), b["publish"])
                 return self._json(db.get(t["id"]))
-            if kind == "open":    # 在资源管理器里打开选题文件夹
+            if kind == "open":    # 用电脑打开：选题文件夹、某个子文件夹，或者里面的一个文件
                 d = workflow.folder(t, create=True)
                 sub = b.get("sub")
-                target = d / sub if sub in (workflow.RAW, workflow.FINAL) else d
+                target = d / sub if sub in workflow.SUBS else d
+                if b.get("rel"):
+                    target = workflow.resolve_media(t, str(b["rel"]))
+                    if not target:
+                        return self._err("这个文件找不到了，可能被改名或者挪走了。刷新一下页面再看")
+                if os.environ.get("KOUBO_STUDIO_NO_OPEN"):   # 测试时不真的弹窗口
+                    return self._json({"path": str(target)})
                 try:
                     if sys.platform == "win32":
                         os.startfile(target)
@@ -288,7 +294,7 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         subprocess.Popen(["xdg-open", str(target)])
                 except OSError as e:
-                    return self._err(f"没打开文件夹：{e}")
+                    return self._err(f"没打开：{e}。可以自己到这个位置找：{target}")
                 return self._json({"path": str(target)})
             if b.get("action") == "delete":
                 db.delete(t["id"])

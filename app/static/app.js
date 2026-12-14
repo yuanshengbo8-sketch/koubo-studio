@@ -288,7 +288,7 @@ async function renderHome() {
 
 /* ---------------------------------------------------------------- 选题详情：一关一关往下走 */
 let TOPIC = null, topicKey = "", editingScript = false;
-const topicSig = (t) => [t.stage, t.status, phaseOf(t), t.interview.length, t.script.length, t.files["素材"].length, t.files["成片"].length, t.events.length].join("|");
+const topicSig = (t) => [t.stage, t.status, phaseOf(t), t.interview.length, t.script.length, Object.values(t.files).map((a) => a.map((f) => f.name + f.size).join(",")).join("/"), t.events.length].join("|");
 const typing = () => { const a = document.activeElement; return a && /^(TEXTAREA|INPUT)$/.test(a.tagName) && a.type !== "checkbox" && a.value; };
 
 function dispatchCard(t, what, sub) {
@@ -329,6 +329,19 @@ function filesHtml(t) {
   const fs = t.files["素材"];
   if (!fs.length) return "";
   return `<div class="flist">${fs.map((f) => `<div class="frow">${ico(f.kind === "video" ? "film" : "mic")}<b>${esc(f.name)}</b><span class="small muted">${fmtSize(f.size)}</span></div>`).join("")}</div>`;
+}
+/* 右上角的「视频文件」：素材 / 初剪 / 成片三个文件夹，点文件名就用电脑上的播放器打开 */
+const FOLDERS = [["素材", "录下来的"], ["初剪", "剪到一半的"], ["成片", "最终成品"]];
+let fileTab = "";
+function filesBox(t) {
+  const tab = FOLDERS.some(([k]) => k === fileTab) ? fileTab : (FOLDERS.find(([k]) => (t.files[k] || []).length) || FOLDERS[0])[0];
+  const fs = t.files[tab] || [];
+  return `<aside class="card fbox" aria-label="视频文件">
+    <div class="fbox-head"><h2>视频文件</h2><button class="btn sm ghost" data-do="open" data-sub="${tab}">打开文件夹</button></div>
+    <div class="seg" role="tablist">${FOLDERS.map(([k, tip]) => `<button role="tab" aria-selected="${k === tab}" class="${k === tab ? "on" : ""}" data-do="ftab" data-k="${k}" title="${tip}">${k}<span class="n">${(t.files[k] || []).length}</span></button>`).join("")}</div>
+    ${fs.length ? `<div class="flist">${fs.map((f) => `<button class="frow" data-do="openfile" data-rel="${esc(f.rel)}" title="点一下，用电脑打开 ${esc(f.name)}">${ico(f.kind === "video" ? "film" : "mic")}<b>${esc(f.name)}</b><span class="small muted">${fmtSize(f.size)}</span></button>`).join("")}</div>`
+      : `<p class="small muted fbox-empty">${{ 素材: "还没有。录好的视频、录屏放进「素材」文件夹，这里就会出现。", 初剪: "还没有。剪到一半想留一版，就存到「初剪」文件夹。", 成片: "还没有。剪好导出的最终视频会放在这里。" }[tab]}</p>`}
+  </aside>`;
 }
 function copyForm(t, readonly) {
   return t.platforms.map((p) => { const c = (t.publish || {})[p] || {}; const done = !!c.published_at; return `
@@ -478,8 +491,8 @@ function paintTopic() {
   const showScript = t.script && !["idea", "script"].includes(t.stage) || (t.stage === "script" && t.status !== "review" && t.script);
   view.innerHTML = `
     <a class="back small" href="#/home">← 选题仓库</a>
-    <div class="head" style="margin-top:8px"><div style="min-width:0;flex:1"><h1 id="tTitle" contenteditable="plaintext-only" spellcheck="false" aria-label="选题标题">${esc(t.title)}</h1>
-      <div class="muted">#${t.id} · ${fmtTime(t.created_at)} 记下 · 视频放在 ${esc(t.folder_path)}</div></div></div>
+    <div class="head thead" style="margin-top:8px"><div style="min-width:0;flex:1"><h1 id="tTitle" contenteditable="plaintext-only" spellcheck="false" aria-label="选题标题">${esc(t.title)}</h1>
+      <div class="muted">#${t.id} · ${fmtTime(t.created_at)} 记下 · 视频放在 ${esc(t.folder_path)}</div></div>${filesBox(t)}</div>
     <div class="card steps-card">${stepper(t, true)}</div>
     ${stageHtml(t)}
     ${showScript ? `<details class="card fold" ${t.stage === "record" ? "open" : ""}><summary><h2>拍剪脚本</h2></summary><div class="md">${md(t.script)}</div></details>` : ""}
@@ -536,6 +549,8 @@ function bindTopic() {
       $("#chooser")?.scrollIntoView({ block: "start" });
       return;
     }
+    if (act === "ftab") { fileTab = b.dataset.k; return loadTopic(true); }
+    if (act === "openfile") { try { await api(`/api/topics/${t.id}/open`, { rel: b.dataset.rel }); toast("已经用电脑打开了"); } catch (err) { toast(err.message, 5000); } return; }
     if (act === "open") { try { await api(`/api/topics/${t.id}/open`, { sub: b.dataset.sub }); } catch (err) { toast(err.message); } return; }
     if (act === "toggle_edit") { if (editingScript) await save({ script: $("#scriptEdit").value }); editingScript = !editingScript; return loadTopic(true); }
     if (act === "delete") {

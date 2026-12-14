@@ -45,6 +45,7 @@ subprocess.run([sys.executable, str(Path(__file__).with_name("seed_demo.py")), s
 empty = _demo.use_temp_data("shots-empty-")
 import os
 os.environ["KOUBO_STUDIO_MEDIA"] = str(demo / "media")   # 视频文件夹也用临时的，不碰 D 盘
+os.environ["KOUBO_STUDIO_NO_OPEN"] = "1"
 OUT.mkdir(parents=True, exist_ok=True)
 
 with sync_playwright() as p:

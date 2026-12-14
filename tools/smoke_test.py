@@ -21,6 +21,7 @@ import urllib.parse
 import urllib.request
 media = data / "media"
 os.environ["KOUBO_STUDIO_MEDIA"] = str(media)   # 视频也放临时文件夹，不碰 D 盘
+os.environ["KOUBO_STUDIO_NO_OPEN"] = "1"   # 测试「打开文件」时不真的弹播放器
 fails = []
 
 
@@ -122,6 +123,10 @@ with _demo.Server(PORT, data):
     check("详情里看得到素材", len(d["files"]["素材"]) == 1 and d["status"] == "review")
     r = urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{PORT}/api/topics/{tid}/media?f=" + urllib.parse.quote(d["files"]["素材"][0]["rel"]), headers={"Range": "bytes=0-99"}))
     check("视频能分段播放", r.status == 206 and len(r.read()) == 100)
+    check("视频文件分三个文件夹：素材、初剪、成片", list(d["files"]) == ["素材", "初剪", "成片"] and all((Path(up["path"]).parent.parent / k).is_dir() for k in d["files"]))
+    op = _demo.call(PORT, f"/api/topics/{tid}/open", {"rel": d["files"]["素材"][0]["rel"]})
+    check("点文件能打开的是素材文件夹里那一个", Path(op.get("path", "x")) == Path(up["path"]), str(op))
+    check("选题文件夹以外的文件不给打开", "error" in try_call(lambda: _demo.call(PORT, f"/api/topics/{tid}/open", {"rel": "../../app.db"})))
     check("别的文件夹里的文件读不到", "error" in try_call(lambda: _demo.call(PORT, f"/api/topics/{tid}/media?f=../../app.db")))
     check("可以改成数字分身生成", A({"action": "send_avatar"})["status"] == "claude" and "数字分身" in text(f"/api/claude/task/{tid}"))
     check("也可以改回自己录", A({"action": "cancel_avatar"})["status"] == "review")

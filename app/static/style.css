@@ -446,3 +446,19 @@ textarea.mono { font: 13px/1.7 var(--mono); }
 
 .pdots button.skip { background: var(--fill-2); color: var(--ink-3); text-decoration: line-through; }
 .sumrow.skipped b { color: var(--ink-3); text-decoration: line-through; }
+
+/* 选题页右上角：视频文件 */
+.thead { align-items: flex-start; }
+.fbox { width: 360px; max-width: 100%; padding: 14px 16px; margin: 0; }
+.fbox-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.fbox-head h2 { font-size: 15px; margin: 0; }
+.fbox .seg { display: flex; background: var(--fill-2); border-radius: 9px; padding: 2px; gap: 2px; margin-bottom: 8px; }
+.fbox .seg button { flex: 1; border: 0; background: none; color: var(--ink-2); font: inherit; font-size: 13px; padding: 5px 4px; border-radius: 7px; cursor: pointer; }
+.fbox .seg button.on { background: var(--card); color: var(--ink); font-weight: 600; }
+.fbox .seg .n { margin-left: 5px; color: var(--ink-3); font-weight: 400; }
+.fbox .flist { max-height: 168px; overflow-y: auto; margin: 0; }
+.fbox button.frow { display: flex; width: 100%; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; border-radius: 8px; padding: 7px 8px; }
+.fbox button.frow:hover { background: var(--fill-2); }
+.fbox button.frow b { font-weight: 500; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+.fbox-empty { margin: 6px 2px 2px; }
+@media (max-width: 900px) { .fbox { width: 100%; } }

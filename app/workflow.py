@@ -9,7 +9,8 @@ from . import config, db, diag
 STAGE_NAMES = {"idea": "选题", "script": "拍剪脚本", "record": "录制", "edit": "ChatCut 剪辑", "publish": "分发", "done": "已发布"}
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm", ".mts", ".wmv", ".flv"}
 AUDIO_EXT = {".mp3", ".wav", ".m4a", ".aac", ".flac"}
-RAW, FINAL = "素材", "成片"
+RAW, ROUGH, FINAL = "素材", "初剪", "成片"
+SUBS = (RAW, ROUGH, FINAL)   # 录下来的 / 剪到一半的 / 最终成品
 
 
 class Refused(Exception):
@@ -25,7 +26,7 @@ def _safe(name: str) -> str:
 def folder(t, create=False) -> Path:
     p = Path(t["folder"]) if t.get("folder") else config.media_root() / f"{t['id']:03d}-{_safe(t['title'])}"
     if create:
-        for sub in (RAW, FINAL):
+        for sub in SUBS:
             (p / sub).mkdir(parents=True, exist_ok=True)
         if not t.get("folder"):
             db.update(t["id"], folder=str(p))
@@ -34,11 +35,9 @@ def folder(t, create=False) -> Path:
 
 
 def files(t):
-    """素材和成片文件夹里现在有什么（直接读硬盘：你手动拷进去的也算）。"""
-    out = {RAW: [], FINAL: []}
-    if not t.get("folder"):
-        return out
-    base = Path(t["folder"])
+    """素材、初剪、成片文件夹里现在有什么（直接读硬盘：你手动拷进去的也算）。"""
+    out = {s: [] for s in SUBS}
+    base = folder(t)   # 还没登记过文件夹的选题，也去默认位置看一眼
     for sub in out:
         d = base / sub
         if not d.is_dir():
@@ -54,9 +53,7 @@ def files(t):
 
 def resolve_media(t, rel: str):
     """网页要播放的文件：只允许这个选题自己文件夹里的。"""
-    if not t.get("folder"):
-        return None
-    base = Path(t["folder"]).resolve()
+    base = folder(t).resolve()
     f = (base / rel).resolve()
     return f if (base in f.parents and f.is_file()) else None
 
