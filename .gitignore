@@ -1,0 +1,13 @@
+# 用户数据：内容、设置（可能含密钥）——绝不能提交
+data/
+# Python
+.venv/
+__pycache__/
+*.pyc
+# 系统
+.DS_Store
+Thumbs.db
+*.zip
+# 打包安装包时的临时文件和产物
+build/
+dist/

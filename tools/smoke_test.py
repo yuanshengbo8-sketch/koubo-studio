@@ -1,0 +1,148 @@
+"""冒烟测试：发版前跑一遍，确认最基本的东西没坏。用临时数据，不碰真实数据。
+
+    python tools/smoke_test.py
+
+每加一个功能，就在这里加一两行检查。它不是完整的测试，只回答一个问题：
+「全新安装的人打开程序，主要功能能不能用？」
+"""
+import json
+import sys
+import time
+import urllib.error
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _demo  # noqa: E402
+
+PORT = 8770 + 30   # 和正式端口错开，免得撞上正在用的程序
+data = _demo.use_temp_data("smoke-")
+import os
+import urllib.parse
+import urllib.request
+media = data / "media"
+os.environ["KOUBO_STUDIO_MEDIA"] = str(media)   # 视频也放临时文件夹，不碰 D 盘
+fails = []
+
+
+def check(name, ok, detail=""):
+    print(("  通过  " if ok else "  没过  ") + name + (f"  （{detail}）" if detail and not ok else ""))
+    if not ok:
+        fails.append(name)
+
+
+# 假装 GitHub 上有一个很新的版本，检查「有新版本」的提示会不会出来（不联网）
+(data / "update_check.json").write_text(json.dumps({"latest": "99.0.0", "checked_at": time.time(), "error": "",
+                                                    "url": "", "notes": "测试用"}), encoding="utf-8")
+
+with _demo.Server(PORT, data):
+    def post_raw(path, body):
+        req = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", data=body, method="POST")
+        try:
+            return json.loads(urllib.request.urlopen(req, timeout=30).read())
+        except urllib.error.HTTPError as e:
+            return json.loads(e.read())
+
+    def try_call(fn):
+        try:
+            return fn()
+        except urllib.error.HTTPError as e:
+            return json.loads(e.read())
+
+    def text(path):
+        return urllib.request.urlopen(f"http://127.0.0.1:{PORT}{path}", timeout=20).read().decode("utf-8")
+
+    s = _demo.call(PORT, "/api/state")
+    check("程序能启动，能读到状态", "version" in s and "stats" in s)
+    s_version = "v" + s["version"]
+    check("全新安装时是空的", s["stats"]["total"] == 0, str(s["stats"]))
+    check("全新安装会显示新手引导", s["settings"]["welcome_done"] is False)
+    check("有新版本时会提示", s["update"]["newer"] is True and s["update"]["latest"] == "99.0.0", str(s["update"]))
+
+    check("视频文件夹能用", s["media"]["ok"] is True and str(media) in s["media"]["path"], str(s["media"]))
+
+    # 一个选题从头走到尾：我点按钮，Claude 交东西，每一关都要我确认
+    t = _demo.call(PORT, "/api/topics", {"title": "冒烟测试"})
+    tid = t["id"]
+    A = lambda body: _demo.call(PORT, f"/api/topics/{tid}/action", body)
+    C = lambda kind, body: _demo.call(PORT, f"/api/claude/{tid}/{kind}", body)
+    check("能存进一个选题", t["stage"] == "idea" and t["status"] == "todo")
+    check("没写想法不能派单", "error" in try_call(lambda: A({"action": "send_script"})))
+    _demo.call(PORT, f"/api/topics/{tid}/save", {"idea": "想讲开头怎么写"})
+    check("写了想法就能派给 Claude", A({"action": "send_script"})["status"] == "claude")
+    check("待接单列表里有它", f"/api/claude/task/{tid}" in text(f"/api/claude/next"))
+    check("派单说明里有用户的想法", "想讲开头怎么写" in text(f"/api/claude/task/{tid}"))
+    check("Claude 不能跳关交成片", "error" in try_call(lambda: C("edit", {"final_file": "x"})))
+    check("Claude 交脚本后等我确认", C("script", {"script": "## 开头\n这是一份足够长的测试脚本，用来检查流程。"})["status"] == "review")
+    A({"action": "send_script", "feedback": "开头再狠一点"})
+    check("修改意见会写进派单说明", "开头再狠一点" in text(f"/api/claude/task/{tid}"))
+    C("script", {"script": "## 开头\n第二版脚本，开头更狠了，用来检查流程。"})
+    t = A({"action": "approve_script"})
+    check("确认脚本后进入录制，文件夹建在视频目录里", t["stage"] == "record" and str(media) in t["folder"] and Path(t["folder"], "素材").is_dir())
+    check("没有素材不能进剪辑", "error" in try_call(lambda: A({"action": "approve_record"})))
+    up = post_raw(f"/api/topics/{tid}/upload?name=%E7%AC%AC%E4%B8%80%E9%81%8D.mp4", b"\0" * 300000)
+    check("拖进来的视频存进了素材文件夹", Path(up.get("path", "x")).is_file() and Path(up["path"]).stat().st_size == 300000, str(up))
+    check("不是视频的文件不收", "error" in post_raw(f"/api/topics/{tid}/upload?name=a.exe", b"x"))
+    d = _demo.call(PORT, f"/api/topics/{tid}")
+    check("详情里看得到素材", len(d["files"]["素材"]) == 1 and d["status"] == "review")
+    r = urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{PORT}/api/topics/{tid}/media?f=" + urllib.parse.quote(d["files"]["素材"][0]["rel"]), headers={"Range": "bytes=0-99"}))
+    check("视频能分段播放", r.status == 206 and len(r.read()) == 100)
+    check("别的文件夹里的文件读不到", "error" in try_call(lambda: _demo.call(PORT, f"/api/topics/{tid}/media?f=../../app.db")))
+    check("可以改成数字分身生成", A({"action": "send_avatar"})["status"] == "claude" and "数字分身" in text(f"/api/claude/task/{tid}"))
+    check("也可以改回自己录", A({"action": "cancel_avatar"})["status"] == "review")
+    check("素材齐了派给 Claude 剪辑", A({"action": "approve_record"})["stage"] == "edit")
+    check("剪辑说明里有素材路径和脚本", up["path"] in text(f"/api/claude/task/{tid}") and "第二版脚本" in text(f"/api/claude/task/{tid}"))
+    check("Claude 报告卡住，状态变成需要帮忙", C("problem", {"message": "ChatCut 没登录"})["status"] == "problem")
+    check("我处理好后 Claude 继续", A({"action": "resolve"})["status"] == "claude")
+    check("成片文件不存在会被拒绝", "error" in try_call(lambda: C("edit", {"final_file": "Z:/no.mp4"})))
+    final = Path(d["folder"], "成片", "成片.mp4"); final.write_bytes(b"\0" * 1000)
+    check("Claude 交成片后等我确认", C("edit", {"final_file": str(final), "summary": "剪好了"})["status"] == "review")
+    check("确认成片后派单写文案", A({"action": "approve_edit"})["stage"] == "publish")
+    check("没确认文案 Claude 不能发布", "error" in try_call(lambda: C("published", {"platform": "x"})))
+    copy = {p: {"title": "标题", "body": "正文" + p, "tags": "#a"} for p in ("douyin", "xiaohongshu", "x")}
+    check("文案缺平台会被拒绝", "error" in try_call(lambda: C("copy", {"platforms": {"x": copy["x"]}})))
+    check("Claude 交文案后等我确认", C("copy", {"platforms": copy})["status"] == "review")
+    t = A({"action": "approve_publish", "publish": {"x": {"body": "我改过的正文"}}})
+    check("确认文案时我改的字会保存", t["publish"]["x"]["body"] == "我改过的正文" and t["publish_go"] == 1)
+    C("published", {"platform": "douyin", "url": "https://example.com/1"}); C("published", {"platform": "xiaohongshu"})
+    check("没发完不算完成", _demo.call(PORT, f"/api/topics/{tid}")["stage"] == "publish")
+    check("三个平台都发完就是已发布", C("published", {"platform": "x"})["stage"] == "done")
+    check("搜索能找到", len(_demo.call(PORT, "/api/topics?q=%E5%86%92%E7%83%9F")) == 1)
+    st = _demo.call(PORT, "/api/state")["stats"]
+    check("统计跟着变", st["total"] == 1 and st["done"] == 1, str(st))
+    STATS = st
+
+    _demo.call(PORT, "/api/settings", {"check_update": False, "welcome_done": True})
+    s = _demo.call(PORT, "/api/state")["settings"]
+    check("设置能保存，新手引导能关掉", s["check_update"] is False and s["welcome_done"] is True)
+    # 备份与恢复：备份 → 改数据 → 恢复 → 数据回到备份时的样子 → 撤销 → 回到恢复前
+    import urllib.request
+    raw = urllib.request.urlopen(f"http://127.0.0.1:{PORT}/api/backup", timeout=20).read()
+    extra = _demo.call(PORT, "/api/topics", {"title": "备份之后才加的"})
+
+    check("认得出自己的备份", post_raw("/api/restore/check", raw).get("stats") == STATS)
+    check("不是备份的文件会被拒绝", "error" in post_raw("/api/restore", b"not a zip"))
+    check("被拒绝后数据没变", _demo.call(PORT, "/api/state")["stats"]["total"] == 2)
+    r = post_raw("/api/restore", raw)
+    check("恢复后回到备份时的数据", r.get("stats") == STATS, str(r))
+    check("恢复后可以撤销", _demo.call(PORT, "/api/state")["backup"]["can_undo"] is True)
+    r = _demo.call(PORT, "/api/restore/undo", {})
+    check("撤销后回到恢复之前", r.get("stats", {}).get("total") == 2, str(r))
+    _demo.call(PORT, f"/api/topics/{extra['id']}/action", {"action": "delete"})
+
+    # 诊断信息：有版本和日志，没有用户写的内容
+    d = _demo.call(PORT, "/api/diagnostics")["text"]
+    check("诊断信息里有版本和日志", s_version in d and "启动" in d, d[:200])
+    check("诊断信息里没有用户写的内容", "冒烟测试" not in d and "备份之后才加的" not in d)
+
+    check("不认识的设置项不会被写进去", "hack" not in _demo.call(PORT, "/api/settings", {"hack": 1}))
+
+# 关掉再打开：数据还在
+with _demo.Server(PORT, data):
+    s = _demo.call(PORT, "/api/state")
+    check("重新打开后数据和设置都在", s["stats"]["total"] == 1 and s["settings"]["check_update"] is False)
+
+print()
+if fails:
+    print(f"有 {len(fails)} 项没过：" + "、".join(fails))
+    sys.exit(1)
+print("全部通过")

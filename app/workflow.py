@@ -1,0 +1,426 @@
+"""选题怎么从一关走到下一关；视频文件放在哪；派给 Claude 的单子怎么写。"""
+import os
+import re
+import time
+from pathlib import Path
+
+from . import config, db, diag
+
+STAGE_NAMES = {"idea": "选题", "script": "拍剪脚本", "record": "录制", "edit": "ChatCut 剪辑", "publish": "分发", "done": "已发布"}
+VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm", ".mts", ".wmv", ".flv"}
+AUDIO_EXT = {".mp3", ".wav", ".m4a", ".aac", ".flac"}
+RAW, FINAL = "素材", "成片"
+
+
+class Refused(Exception):
+    """这一步现在不能做：消息直接给用户或 Claude 看。"""
+
+
+# ---------------------------------------------------------------- 文件夹
+def _safe(name: str) -> str:
+    name = re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", name).strip(" .")
+    return name[:40] or "未命名"
+
+
+def folder(t, create=False) -> Path:
+    p = Path(t["folder"]) if t.get("folder") else config.media_root() / f"{t['id']:03d}-{_safe(t['title'])}"
+    if create:
+        for sub in (RAW, FINAL):
+            (p / sub).mkdir(parents=True, exist_ok=True)
+        if not t.get("folder"):
+            db.update(t["id"], folder=str(p))
+            t["folder"] = str(p)
+    return p
+
+
+def files(t):
+    """素材和成片文件夹里现在有什么（直接读硬盘：你手动拷进去的也算）。"""
+    out = {RAW: [], FINAL: []}
+    if not t.get("folder"):
+        return out
+    base = Path(t["folder"])
+    for sub in out:
+        d = base / sub
+        if not d.is_dir():
+            continue
+        for f in sorted(d.iterdir(), key=lambda x: x.name):
+            ext = f.suffix.lower()
+            if f.is_file() and (ext in VIDEO_EXT or ext in AUDIO_EXT) and not f.name.endswith(".part"):
+                st = f.stat()
+                out[sub].append({"name": f.name, "rel": f"{sub}/{f.name}", "path": str(f), "size": st.st_size,
+                                 "mtime": st.st_mtime, "kind": "video" if ext in VIDEO_EXT else "audio"})
+    return out
+
+
+def resolve_media(t, rel: str):
+    """网页要播放的文件：只允许这个选题自己文件夹里的。"""
+    if not t.get("folder"):
+        return None
+    base = Path(t["folder"]).resolve()
+    f = (base / rel).resolve()
+    return f if (base in f.parents and f.is_file()) else None
+
+
+def unique_name(d: Path, name: str) -> Path:
+    name = _safe(Path(name).stem) + Path(name).suffix.lower()
+    p, i = d / name, 2
+    while p.exists():
+        p, i = d / f"{Path(name).stem}-{i}{Path(name).suffix}", i + 1
+    return p
+
+
+def media_status():
+    root = config.media_root()
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        import shutil
+        free = shutil.disk_usage(root).free
+        return {"path": str(root), "ok": True, "free_gb": round(free / 1024 ** 3, 1)}
+    except OSError as e:
+        return {"path": str(root), "ok": False, "error": f"这个位置用不了（{e.strerror or e}），换一个文件夹试试"}
+
+
+# ---------------------------------------------------------------- 你在工作台里点的按钮
+def act(t, action, b):
+    tid, st, ss = t["id"], t["stage"], t["status"]
+    note = str(b.get("feedback") or "").strip()[:5000]
+
+    def need(stage, *statuses):
+        if st != stage or (statuses and ss not in statuses):
+            raise Refused(f"现在在「{STAGE_NAMES[st]}」这一关，这个按钮用不了。刷新一下页面看看")
+
+    if action == "send_script":          # 选题 → 派给 Claude 写脚本（也用于「让 Claude 改脚本」）
+        if st == "idea":
+            if not (t["idea"] or "").strip():
+                raise Refused("先写几句你的想法，Claude 才知道要讲什么")
+        else:
+            need("script", "review", "problem")
+        db.update(tid, stage="script", status="claude", feedback=note, problem="")
+        db.log(tid, "me", "派给 Claude 写拍剪脚本" if st == "idea" else f"让 Claude 改脚本：{note or '（没写意见）'}")
+    elif action == "approve_script":
+        need("script", "review")
+        if not (b.get("script") or t["script"]).strip():
+            raise Refused("脚本是空的")
+        if b.get("script"):
+            db.update(tid, script=str(b["script"])[:100000])
+        folder(t, create=True)
+        db.update(tid, stage="record", status="todo", feedback="")
+        db.log(tid, "me", "确认了脚本，开始录制")
+    elif action == "send_avatar":           # 不自己录：让数字分身 + 克隆的声音照着脚本出片
+        need("record")
+        folder(t, create=True)
+        db.update(tid, status="claude", feedback=note, problem="")
+        db.log(tid, "me", "派给 Claude 用数字分身和我的声音生成视频")
+    elif action == "cancel_avatar":
+        need("record", "claude", "problem")
+        db.update(tid, status="review" if files(t)[RAW] else "todo", problem="")
+        db.log(tid, "me", "改成自己录")
+    elif action == "approve_record":
+        need("record")
+        if not files(t)[RAW]:
+            raise Refused("素材文件夹里还没有视频。把录好的视频拖进来，或者直接拷到素材文件夹里")
+        db.update(tid, stage="edit", status="claude", feedback=note, problem="")
+        db.log(tid, "me", f"素材到齐（{len(files(t)[RAW])} 个文件），派给 Claude 用 ChatCut 剪辑")
+    elif action == "redo_edit":
+        need("edit", "review", "problem")
+        db.update(tid, status="claude", feedback=note, problem="")
+        db.log(tid, "me", f"让 Claude 改剪辑：{note or '（没写意见）'}")
+    elif action == "approve_edit":
+        need("edit", "review")
+        db.update(tid, stage="publish", status="claude", publish_go=0, feedback="")
+        db.log(tid, "me", "确认了成片，派给 Claude 写各平台文案")
+    elif action == "redo_copy":
+        need("publish", "review", "problem")
+        db.update(tid, status="claude", publish_go=0, feedback=note, problem="")
+        db.log(tid, "me", f"让 Claude 改文案：{note or '（没写意见）'}")
+    elif action == "approve_publish":
+        need("publish", "review")
+        if b.get("publish"):
+            save_copy(t, b["publish"])
+        db.update(tid, status="claude", publish_go=1, feedback="")
+        db.log(tid, "me", "确认了文案，派给 Claude 发布")
+    elif action == "resolve":               # 卡住的问题我处理好了，让 Claude 接着做
+        if ss != "problem":
+            raise Refused("这个选题没有卡住")
+        db.update(tid, status="claude", feedback=note or t["feedback"], problem="")
+        db.log(tid, "me", f"处理好了，让 Claude 继续：{note or '（没写说明）'}")
+    elif action == "mark_done":
+        need("publish")
+        db.update(tid, stage="done", status="todo", done_at=time.time())
+        db.log(tid, "me", "标记为已发布")
+    elif action == "back":                  # 退回上一关重做（比如重新录）
+        order = ["idea", "script", "record", "edit", "publish", "done"]
+        if st in ("idea",):
+            raise Refused("已经是第一关了")
+        prev = order[order.index(st) - 1]
+        status = {"idea": "todo", "script": "review" if t["script"] else "todo", "record": "todo",
+                  "edit": "review" if t["edit_result"] else "todo", "publish": "review"}[prev]
+        db.update(tid, stage=prev, status=status, problem="", publish_go=0, done_at=None)
+        db.log(tid, "me", f"退回到「{STAGE_NAMES[prev]}」")
+    else:
+        raise Refused("未知操作")
+    return db.get(tid)
+
+
+def save_copy(t, publish):
+    cur = dict(t["publish"] or {})
+    for p, v in (publish or {}).items():
+        if p in config.PLATFORMS and isinstance(v, dict):
+            row = dict(cur.get(p) or {})
+            for k in ("title", "body", "tags"):
+                if k in v:
+                    row[k] = str(v[k])[:5000]
+            cur[p] = row
+    db.update(t["id"], publish=cur)
+
+
+# ---------------------------------------------------------------- Claude 交回来的东西
+def claude(t, kind, b):
+    tid, st, ss = t["id"], t["stage"], t["status"]
+
+    def need(stage):
+        if st != stage or ss not in ("claude", "problem"):
+            raise Refused(f"这个选题现在在「{STAGE_NAMES[st]}」关、状态是 {ss}，不是在等你做这一步。"
+                          f"重新读一次任务说明：/api/claude/task/{tid}")
+
+    if kind == "start":
+        db.log(tid, "claude", f"接单了：{STAGE_NAMES[st]}")
+        return db.get(tid)
+    if kind == "note":
+        db.log(tid, "claude", str(b.get("text") or "")[:2000])
+        return db.get(tid)
+    if kind == "problem":
+        msg = str(b.get("message") or "").strip()
+        if not msg:
+            raise Refused("message 不能为空：写清楚卡在哪、需要用户做什么")
+        db.update(tid, status="problem", problem=msg[:3000])
+        db.log(tid, "claude", f"卡住了：{msg}")
+        diag.log(f"选题 #{tid} 在 {st} 关卡住")
+        return db.get(tid)
+    if kind == "script":
+        need("script")
+        s = str(b.get("script") or "").strip()
+        if len(s) < 20:
+            raise Refused("script 太短了，请交完整的拍剪脚本（Markdown）")
+        db.update(tid, script=s[:100000], status="review", problem="")
+        db.log(tid, "claude", "交了拍剪脚本，等你确认")
+        return db.get(tid)
+    if kind == "avatar":
+        need("record")
+        f = str(b.get("file") or "").strip()
+        raw = folder(t, create=True) / RAW
+        if not f or not Path(f).is_file() or raw.resolve() not in Path(f).resolve().parents:
+            raise Refused(f"file 找不到，或者不在素材文件夹里：请把生成的视频存到 {raw}，再把完整路径填进来")
+        db.update(tid, status="review", problem="")
+        db.log(tid, "claude", f"数字分身视频生成好了：{Path(f).name}。{str(b.get('summary') or '')[:500]}")
+        return db.get(tid)
+    if kind == "edit":
+        need("edit")
+        final = str(b.get("final_file") or "").strip()
+        if not final or not Path(final).is_file():
+            raise Refused(f"final_file 找不到：请把成片导出到 {folder(t) / FINAL} 里，再把完整路径填进来")
+        res = {"final_file": final, "chatcut_url": str(b.get("chatcut_url") or ""),
+               "summary": str(b.get("summary") or "")[:5000], "at": time.time()}
+        db.update(tid, edit_result=res, status="review", problem="")
+        db.log(tid, "claude", "剪好了，成片等你确认")
+        return db.get(tid)
+    if kind == "copy":
+        need("publish")
+        if t["publish_go"]:
+            raise Refused("文案已经确认过了，现在是发布阶段：发完一个平台就调用 published")
+        pub = b.get("platforms") or {}
+        missing = [config.PLATFORMS[p] for p in t["platforms"] if not (pub.get(p) or {}).get("body")]
+        if missing:
+            raise Refused("这些平台还没写正文（body）：" + "、".join(missing))
+        save_copy(t, pub)
+        db.update(tid, status="review", problem="")
+        db.log(tid, "claude", "写好了各平台文案，等你确认")
+        return db.get(tid)
+    if kind == "published":
+        need("publish")
+        if not t["publish_go"]:
+            raise Refused("用户还没确认文案，不能发布。先交文案（copy），等用户在工作台点确认")
+        p = b.get("platform")
+        if p not in t["platforms"]:
+            raise Refused(f"platform 要是这几个之一：{', '.join(t['platforms'])}")
+        pub = dict(t["publish"] or {})
+        row = dict(pub.get(p) or {})
+        row.update({"url": str(b.get("url") or ""), "published_at": time.time()})
+        pub[p] = row
+        done = all((pub.get(x) or {}).get("published_at") for x in t["platforms"])
+        db.update(tid, publish=pub, **({"stage": "done", "status": "todo", "done_at": time.time()} if done else {}))
+        db.log(tid, "claude", f"发到了{config.PLATFORMS[p]}" + (f"：{row['url']}" if row["url"] else ""))
+        if done:
+            db.log(tid, "app", "所有平台都发完了")
+        return db.get(tid)
+    raise Refused("未知操作：可以用 start / note / problem / script / avatar / edit / copy / published")
+
+
+# ---------------------------------------------------------------- 派单说明（给 Claude 读的）
+def instruction(t, base):
+    """一句话，用户复制后粘贴给 Claude。"""
+    return (f"请接一下口播工作台的单：选题 #{t['id']}「{t['title']}」（{STAGE_NAMES[t['stage']]}）。"
+            f"先读 {base}/api/claude/task/{t['id']} 拿到完整说明，照着做，做完按说明交回工作台。")
+
+
+def _post_help(base, tid):
+    return f"""
+## 怎么交回工作台
+
+工作台在本机 {base}。交东西都是 POST JSON。中文内容先写进一个 UTF-8 的 .json 文件再发，避免命令行把中文弄乱：
+
+    curl -s -X POST {base}/api/claude/{tid}/<动作> -H "Content-Type: application/json" --data-binary @body.json
+
+- 开始做之前先发一次 `start`（body 写 `{{}}`），用户就知道你接单了
+- 过程中想留一句进度：`note`，`{{"text": "……"}}`
+- **遇到做不了、需要用户帮忙的事**（没登录、素材有问题、工具报错两次以上）：`problem`，`{{"message": "卡在哪 + 需要用户做什么"}}`，然后停下来，不要硬做
+- 返回里有 `error` 就说明没交上，按它说的改了再交
+"""
+
+
+def task_text(t, base):
+    tid, st, ss = t["id"], t["stage"], t["status"]
+    head = f"# 口播工作台 · 选题 #{tid}「{t['title']}」\n\n当前关卡：{STAGE_NAMES[st]}（状态 {ss}）\n"
+    if ss not in ("claude", "problem") or st in ("idea", "done"):
+        return head + "\n这个选题现在**不需要你做什么**（在等用户）。告诉用户这一点就好。\n"
+    idea = f"\n## 用户的想法\n\n{t['idea'] or '（没写）'}\n"
+    fb = f"\n## 用户这次的修改意见（最重要，优先照这个改）\n\n{t['feedback']}\n" if t["feedback"] else ""
+    prob = f"\n## 上次卡住的问题\n\n{t['problem']}\n\n用户已经处理过了，接着做。\n" if t["problem"] else ""
+    s = config.load()
+
+    if st == "script":
+        prev = f"\n## 上一版脚本\n\n{t['script']}\n" if t["script"] else ""
+        return head + idea + fb + prob + prev + f"""
+## 你要做的：写一份口播「拍剪脚本」
+
+用户是做口播 / 知识分享的博主，痛点是「稿子不够抓人」。按这个顺序做：
+
+1. **钩子**：先写 3 个不同风格的开头（反常识 / 代价型 / 直击痛点 / 悬念型 里挑），标出你推荐哪个、为什么
+2. **口播稿**：按段落写，每段一个意思。全部写成口语：短句、好念、不用书面词。整条控制在 60–120 秒（约 250–450 字），除非用户另说
+3. **拍摄提示**：每段配一句怎么拍（景别、表情、手势、要不要停顿）。录制方式是「说错了停一下、整句重说」，后期会自动去掉重复的那遍
+4. **剪辑提示**：每段标出要强调的字幕关键词、适合的 B-roll / 动画 / 音效
+5. **自己审一遍**：扮演一个手指随时要划走的观众，列出 3 处最可能让人划走的地方，并在稿子里直接改掉
+6. 最后一行写预计时长
+
+用 Markdown 写，结构：`## 开头（3 选 1）` `## 口播稿（分段，每段带 拍：/ 剪：）` `## 自审` `## 预计时长`。
+写完交回：`script`，body 是 `{{"script": "<整份 Markdown>"}}`
+""" + _post_help(base, tid)
+
+    if st == "record":
+        raw = folder(t, create=True) / RAW
+        return head + fb + prob + f"""
+## 拍剪脚本（用户确认过的）
+
+{t['script']}
+
+## 你要做的：用用户的数字分身 + 用户自己的声音，把口播稿生成视频
+
+用户这条不想自己录。先加载 Skill `chatcut:chatcut-plugin-basics-claude`，再按 `chatcut:digital-human`（数字人）和 `chatcut:voice`（声音克隆）的说明做：
+
+1. 只取脚本里「口播稿」的台词（不要把「拍：」「剪：」提示、标题、自审念出来），用用户选定的那个开头
+2. 找用户已经存好的数字分身和克隆声音。**没有就停下来发 `problem`**：告诉用户需要先准备一段 1–2 分钟的正面口播视频（做分身）和一段干净的录音（克隆声音），并且必须是用户本人、本人同意。不要用别人的脸或声音，也不要用官方形象顶替
+3. 生成会花 ChatCut 积分：**先估价，在对话里告诉用户大概花多少、等用户说「好」再生成**
+4. 竖屏 9:16。生成后把视频下载到 `{raw}`，文件名 `数字分身.mp4`（已有就加 -v2）
+5. 交回：`avatar`，body 是 `{{"file": "<视频完整路径>", "summary": "<用了哪个分身、哪个声音、时长、花了多少积分>"}}`
+""" + _post_help(base, tid)
+
+    if st == "edit":
+        fs = files(t)
+        raw = "\n".join(f"- {f['path']}（{f['size'] / 1024 ** 2:.0f} MB）" for f in fs[RAW]) or "- （没有文件！先 problem 告诉用户）"
+        out = folder(t) / FINAL
+        prev = ""
+        if t["edit_result"]:
+            prev = f"\n## 上一版剪辑\n\nChatCut 项目：{t['edit_result'].get('chatcut_url') or '（没记）'}\n说明：{t['edit_result'].get('summary', '')}\n**在上一版的 ChatCut 项目上改**，不要从头再剪。\n"
+        return head + fb + prob + prev + f"""
+## 素材（用户录好的原始视频）
+
+{raw}
+
+## 拍剪脚本（用户确认过的）
+
+{t['script']}
+
+## 你要做的：用 ChatCut 剪成成片
+
+1. 先加载 ChatCut 插件的说明（Skill `chatcut:chatcut-plugin-basics-claude`），口播的剪法看 `chatcut:talking-head-guide`
+2. 新建 ChatCut 项目，名字叫「口播工作台 #{tid} {t['title']}」，把上面的素材导入（导入方法看 `chatcut:asset-import`）
+3. 粗剪：按脚本的顺序，去掉口误、重复说的句子（保留最后一遍好的）、口癖和长停顿
+4. 包装：按脚本里的「剪：」提示加字幕（关键词强调）、需要的 B-roll 或动画；竖屏 9:16
+5. 导出成片，**存到 `{out}`**，文件名用 `成片.mp4`（已有就加版本号，比如 `成片-v2.mp4`）
+6. 交回：`edit`，body 是 `{{"final_file": "<成片完整路径>", "chatcut_url": "<ChatCut 项目链接>", "summary": "<剪了什么、去掉了什么、哪里需要用户特别看一眼>"}}`
+
+ChatCut 没登录、导入失败、导出失败这类事，不要绕过去，发 `problem` 告诉用户。
+""" + _post_help(base, tid)
+
+    if st == "publish":
+        names = "、".join(config.PLATFORMS[p] for p in t["platforms"])
+        final = (t["edit_result"] or {}).get("final_file", "")
+        if not t["publish_go"]:
+            lang = {"zh": "中文", "en": "英文", "zh+en": "中文为主，末尾附一句英文"}.get(s.get("x_lang"), "中文")
+            prev = ""
+            if t["publish"]:
+                import json
+                prev = f"\n## 上一版文案\n\n```json\n{json.dumps(t['publish'], ensure_ascii=False, indent=2)}\n```\n"
+            return head + fb + prob + prev + f"""
+## 拍剪脚本
+
+{t['script']}
+
+## 成片
+
+{final}
+
+## 你要做的：写各平台文案（这一步**不发布**）
+
+平台：{names}
+
+- 抖音 `douyin`：标题 ≤ 30 字，有钩子；正文 1–3 句；5 个左右话题标签
+- 小红书 `xiaohongshu`：标题 ≤ 20 字，口语、有情绪；正文分段、可以带少量 emoji，结尾引导互动；5–8 个标签
+- X `x`：{lang}；正文 ≤ 260 字符；1–2 个标签
+
+交回：`copy`，body 是
+`{{"platforms": {{"douyin": {{"title": "", "body": "", "tags": "#a #b"}}, "xiaohongshu": {{...}}, "x": {{...}}}}}}`
+（只写上面列出的平台。）用户确认后会再派一次单，让你去发布。
+""" + _post_help(base, tid)
+        import json
+        left = [p for p in t["platforms"] if not (t["publish"].get(p) or {}).get("published_at")]
+        return head + prob + f"""
+## 成片
+
+{final}
+
+## 用户确认过的文案
+
+```json
+{json.dumps({p: t['publish'].get(p) for p in left}, ensure_ascii=False, indent=2)}
+```
+
+## 你要做的：发布到 {"、".join(config.PLATFORMS[p] for p in left)}
+
+用户已经在工作台确认了文案。用浏览器（用户自己登录好的 Chrome）打开各平台的创作者后台：
+
+- 抖音：https://creator.douyin.com/creator-micro/content/upload
+- 小红书：https://creator.xiaohongshu.com/publish/publish
+- X：https://x.com/compose/post
+
+每个平台：上传成片 → 填标题、正文、标签 → **点「发布」之前，在对话里跟用户说一声要发哪个平台、等用户回「好」再点**。
+
+- 发完一个平台就交一次：`published`，body 是 `{{"platform": "douyin", "url": "<作品链接，拿不到就留空>"}}`
+- 没登录、要验证码、要人脸、上传失败：发 `problem`，请用户处理，不要自己去输密码或验证码
+""" + _post_help(base, tid)
+    return head + "\n这个选题现在不需要你做什么。\n"
+
+
+def next_text(topics, base):
+    waiting = [t for t in topics if t["stage"] != "done" and t["status"] == "claude"]
+    if not waiting:
+        return "# 口播工作台\n\n现在没有派给你的单。告诉用户：没有待办，所有选题都在等用户自己操作。\n"
+    lines = "\n".join(f"- 选题 #{t['id']}「{t['title']}」· {STAGE_NAMES[t['stage']]}"
+                      f"{'（发布）' if t['stage'] == 'publish' and t['publish_go'] else ''} → {base}/api/claude/task/{t['id']}"
+                      for t in waiting)
+    return f"""# 口播工作台 · 待接的单（{len(waiting)} 个）
+
+{lines}
+
+一个一个来：读对应链接里的说明，做完交回，再做下一个。先做最上面的。
+"""

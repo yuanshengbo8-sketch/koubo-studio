@@ -1,0 +1,29 @@
+name: 遇到问题 · Bug report
+description: 程序出错、功能不对、装不上
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: 发生了什么
+      description: 你做了什么、看到了什么、本来以为会怎样。有截图更好。
+    validations:
+      required: true
+  - type: textarea
+    id: diag
+    attributes:
+      label: 诊断信息
+      description: 打开程序 →「设置 → 遇到问题 → 复制诊断信息」，粘贴到这里。里面没有密钥，也没有你写的内容。程序打不开的话，写上版本号和系统（Windows / Mac）。
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: 怎么安装的
+      options:
+        - Windows 安装包
+        - Windows 脚本
+        - Mac 脚本
+    validations:
+      required: true
