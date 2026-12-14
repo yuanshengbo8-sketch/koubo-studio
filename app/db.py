@@ -46,8 +46,10 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS events_topic ON events(topic_id);
 """
 # 以后加字段写在这里：老用户的数据库启动时自动补上，不用他们做任何事
-EXTRA_COLUMNS = {"interview": "TEXT NOT NULL DEFAULT '[]'"}   # 写稿前的访谈：[{q, why, a}]
-JSON_FIELDS = ("edit_result", "publish", "interview")
+EXTRA_COLUMNS = {"interview": "TEXT NOT NULL DEFAULT '[]'",
+                 # 分段的脚本：{"parts": [{title, options: [{text, shoot, edit, why}], pick}], "notes": "自审 Markdown"}
+                 "script_parts": "TEXT NOT NULL DEFAULT '{}'"}   # 写稿前的访谈：[{q, why, a}]
+JSON_FIELDS = ("edit_result", "publish", "interview", "script_parts")
 
 _local = threading.local()
 _write_lock = threading.Lock()

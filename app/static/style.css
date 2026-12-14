@@ -423,3 +423,23 @@ textarea.mono { font: 13px/1.7 var(--mono); }
 @keyframes mic-pulse { 50% { opacity: .35; } }
 .fb .mic-row { margin-bottom: 10px; }
 @media (max-width: 900px) { .qa .mic-row { margin-left: 0; } }
+
+/* 脚本逐段选择题 */
+.pdots { display: flex; gap: 6px; flex-wrap: wrap; margin: 14px 0 12px; }
+.pdots button { border: 0; min-width: 30px; height: 30px; padding: 0 8px; border-radius: var(--r-pill); background: var(--fill-2); color: var(--ink-2);
+  font-size: 13px; font-weight: 600; transition: background .2s var(--ease); }
+.pdots button:hover { background: var(--fill-3); }
+.pdots button.ok { background: var(--ok-soft); color: var(--ok-ink); }
+.pdots button.on { box-shadow: 0 0 0 2px var(--accent); }
+.pdots button.sum { padding: 0 12px; }
+.opt { border: 1.5px solid var(--line); border-radius: var(--r-in); padding: 14px 16px 12px; margin-bottom: 12px; transition: border-color .2s var(--ease), background .2s var(--ease); }
+.opt:focus-within { border-color: var(--accent); }
+.opt.picked { border-color: var(--ok); background: var(--ok-soft); }
+.opt-head { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; }
+.letter { flex: none; width: 26px; height: 26px; border-radius: 8px; background: var(--ink); color: var(--paper); font-weight: 700; font-size: 14px; display: grid; place-items: center; }
+.opt textarea { margin: 0 !important; font-size: 16px; line-height: 1.65 !important; }
+.opt .hints { display: flex; flex-direction: column; gap: 2px; margin: 4px 0 10px; line-height: 1.55; }
+.opt .hints b { color: var(--ink-2); font-weight: 600; margin-right: 4px; }
+.sumrow { padding: 12px 0; border-top: 1px solid var(--line); }
+.sumrow .pre { margin: 6px 0 4px; font-size: 16px; line-height: 1.7; color: var(--ink); }
+.sumrow.todo .pre { color: var(--ink-3); }

@@ -108,9 +108,15 @@ def act(t, action, b):
         db.log(tid, "me", "派给 Claude 写拍剪脚本" if st == "idea" else f"让 Claude 改脚本：{note or '（没写意见）'}")
     elif action == "approve_script":
         need("script", "review")
-        if not (b.get("script") or t["script"]).strip():
+        parts = (t["script_parts"] or {}).get("parts") or []
+        if parts:      # 分段选择题：每一段都要选定一个写法
+            left = [p["title"] for p in parts if p.get("pick") is None]
+            if left:
+                raise Refused("还有没选的：" + "、".join(left[:4]) + ("…" if len(left) > 4 else ""))
+            db.update(tid, script=assemble(t["script_parts"]))
+        elif not (b.get("script") or t["script"]).strip():
             raise Refused("脚本是空的")
-        if b.get("script"):
+        elif b.get("script"):
             db.update(tid, script=str(b["script"])[:100000])
         folder(t, create=True)
         db.update(tid, stage="record", status="todo", feedback="")
@@ -171,6 +177,62 @@ def act(t, action, b):
     return db.get(tid)
 
 
+LETTERS = "ABCD"
+
+
+def clean_parts(raw):
+    """检查并整理 Claude 交来的分段脚本。"""
+    if not isinstance(raw, list) or not 2 <= len(raw) <= 12:
+        raise Refused("parts 要是 2–12 段的列表：第一段是开头，后面每段一个意思")
+    out = []
+    for n, p in enumerate(raw, 1):
+        title = str((p or {}).get("title") or "").strip()[:60]
+        opts = [o for o in ((p or {}).get("options") or []) if isinstance(o, dict) and str(o.get("text") or "").strip()]
+        if not title:
+            raise Refused(f"第 {n} 段缺 title（比如「开头」「第 2 段 · 我的麻烦」）")
+        if not 2 <= len(opts) <= 4:
+            raise Refused(f"「{title}」要给 2–4 个不同的写法（options），现在是 {len(opts)} 个")
+        out.append({"title": title, "pick": None, "options": [
+            {"text": str(o["text"]).strip()[:2000], "shoot": str(o.get("shoot") or "").strip()[:500],
+             "edit": str(o.get("edit") or "").strip()[:500], "why": str(o.get("why") or "").strip()[:300]} for o in opts]})
+    return out
+
+
+def assemble(sp):
+    """把每一段选定的写法拼成一份完整的拍剪脚本（Markdown）。没选的段先用 A。"""
+    lines = ["## 口播稿", ""]
+    for p in (sp or {}).get("parts") or []:
+        o = p["options"][p["pick"] if p.get("pick") is not None else 0]
+        lines += [f"**{p['title']}**", o["text"]]
+        if o.get("shoot"):
+            lines.append(f"- 拍：{o['shoot']}")
+        if o.get("edit"):
+            lines.append(f"- 剪：{o['edit']}")
+        lines.append("")
+    if (sp or {}).get("notes"):
+        lines += [sp["notes"].strip(), ""]
+    return "\n".join(lines)
+
+
+def save_part(t, i, pick=None, texts=None):
+    """用户在某一段里改了字、选了一个写法。"""
+    sp = dict(t["script_parts"] or {})
+    parts = [dict(p, options=[dict(o) for o in p["options"]]) for p in sp.get("parts") or []]
+    if not 0 <= i < len(parts):
+        raise Refused("找不到这一段，刷新一下页面")
+    p = parts[i]
+    for k, text in enumerate(texts or []):
+        if k < len(p["options"]) and str(text or "").strip():
+            p["options"][k]["text"] = str(text).strip()[:2000]
+    if pick is not None:
+        if not 0 <= pick < len(p["options"]):
+            raise Refused("没有这个选项")
+        p["pick"] = pick
+    sp["parts"] = parts
+    db.update(t["id"], script_parts=sp, script=assemble(sp))
+    return db.get(t["id"])
+
+
 def save_answers(t, answers):
     """把用户对访谈问题的回答存进去（按顺序对应）。"""
     iv = [dict(x) for x in t["interview"]]
@@ -228,11 +290,11 @@ def claude(t, kind, b):
         return db.get(tid)
     if kind == "script":
         need("script")
-        s = str(b.get("script") or "").strip()
-        if len(s) < 20:
-            raise Refused("script 太短了，请交完整的拍剪脚本（Markdown）")
-        db.update(tid, script=s[:100000], status="review", problem="")
-        db.log(tid, "claude", "交了拍剪脚本，等你确认")
+        if "parts" not in b:
+            raise Refused("请按分段选择题的形式交：body 里要有 parts（见任务说明）。读 /api/claude/task/" + str(tid))
+        sp = {"parts": clean_parts(b["parts"]), "notes": str(b.get("notes") or "").strip()[:20000]}
+        db.update(tid, script_parts=sp, script=assemble(sp), status="review", problem="")
+        db.log(tid, "claude", f"交了拍剪脚本（{len(sp['parts'])} 段，每段几个写法），等你一段一段选")
         return db.get(tid)
     if kind == "avatar":
         need("record")
@@ -375,7 +437,18 @@ def task_text(t, base):
 """ + _post_help(base, tid)
 
     if st == "script":
-        prev = f"\n## 上一版脚本\n\n{t['script']}\n" if t["script"] else ""
+        prev = ""
+        old = (t["script_parts"] or {}).get("parts") or []
+        if old:      # 上一版是选择题：告诉 Claude 用户每段选了哪个、改成了什么
+            rows = []
+            for p in old:
+                rows.append(f"**{p['title']}**" + ("（用户还没选）" if p.get("pick") is None else ""))
+                for k, o in enumerate(p["options"]):
+                    mark = " ← 用户选了这个" if p.get("pick") == k else ""
+                    rows.append(f"- {LETTERS[k]}{mark}：{o['text']}")
+            prev = "\n## 上一版脚本（用户选过、改过的字都在里面；他选定的写法尽量保留，只改他提了意见的地方）\n\n" + "\n".join(rows) + "\n"
+        elif t["script"]:
+            prev = f"\n## 上一版脚本\n\n{t['script']}\n"
         return head + idea + qa + fb + prob + prev + f"""
 ## 你要做的：写一份口播「拍剪脚本」
 
@@ -384,16 +457,30 @@ def task_text(t, base):
 **稿子要从访谈里长出来**：钩子、例子、故事尽量用用户亲口说的经历和原话，不要用说明书式的功能介绍顶替。
 访谈和想法里没有的事实不要编；确实需要但不知道的，写进「自审」最后的「需要你确认」里。按这个顺序做：
 
-1. **钩子**：先写 3 个不同风格的开头（反常识 / 代价型 / 直击痛点 / 悬念型 里挑），标出你推荐哪个、为什么
-2. **口播稿**：按段落写，每段一个意思。全部写成口语：短句、好念、不用书面词。整条控制在 60–120 秒（约 250–450 字），除非用户另说
-3. **拍摄提示**：每段配一句怎么拍（景别、表情、手势、要不要停顿）。录制方式是「说错了停一下、整句重说」，后期会自动去掉重复的那遍
-4. **剪辑提示**：每段标出要强调的字幕关键词、适合的 B-roll / 动画 / 音效
-5. **请一个新的审稿人审一遍**：写完后开一个全新的子代理（它没看过你的思路，不会被带偏），只把稿子给它，让它扮演手指随时要划走的观众，
-   指出 3 处最可能让人划走的地方、哪句不像人话。你再照着改。没法开子代理就自己审，但要在「自审」里说明
-6. 最后一行写预计时长
+用户要的交稿形式是**逐段选择题**：工作台会把稿子一段一段摆给他，每段几个写法（A / B / C / D），他可以直接改字，选定一个就跳到下一段。所以你交的不是一整篇，而是「每段几个可选的写法」。
 
-用 Markdown 写，结构：`## 开头（3 选 1）` `## 口播稿（分段，每段带 拍：/ 剪：）` `## 自审` `## 预计时长`。
-写完交回：`script`，body 是 `{{"script": "<整份 Markdown>"}}`
+1. **先定骨架**：整条 60–120 秒（约 250–450 字），拆成「开头」加 4–8 段，每段一个意思（比如：我的麻烦 / 所以我做了什么 / 举个例子 / 怎么用 / 收尾）
+2. **开头给 3–4 个写法**，风格要真的不一样（反常识 / 代价型 / 直击痛点 / 悬念型 / 身份反差 里挑）。把你最推荐的放在 A
+3. **后面每段给 2–3 个写法**：是不同的角度、例子、长短或语气，不是换几个近义词。每个写法单独拿出来都要能接上前后段（因为用户会自由组合）。最推荐的放 A
+4. 全部写成口语：短句、好念、不用书面词
+5. **每个写法都带上自己的拍摄提示和剪辑提示**：`shoot` 一句怎么拍（景别、表情、手势、要不要停顿）；`edit` 一句怎么剪（强调哪个字幕关键词、配什么 B-roll / 动画 / 音效）。
+   录制方式是「说错了停一下、整句重说」，后期会自动去掉重复的那遍
+6. 每个写法可以带一句 `why`（给用户看的大白话：这个写法好在哪、适合什么时候选）。不超过 30 个字
+7. **请一个新的审稿人审一遍**：写完后开一个全新的子代理（它没看过你的思路，不会被带偏），把每段的 A 写法连成一篇给它，让它扮演手指随时要划走的观众，
+   指出 3 处最可能让人划走的地方、哪句不像人话。你再照着改（其他写法里同样的毛病也一起改）。没法开子代理就自己审，但要在「自审」里说明
+8. `notes` 里用 Markdown 写：`## 自审`（审稿人指出了什么、你怎么改的）、`## 需要你确认`（拿不准的事实）、`## 预计时长`
+
+交回：`script`，body 是
+
+    {{"parts": [
+        {{"title": "开头", "options": [
+            {{"text": "口播词", "shoot": "怎么拍", "edit": "怎么剪", "why": "为什么推荐"}},
+            {{"text": "另一个写法", "shoot": "…", "edit": "…", "why": "…"}}]}},
+        {{"title": "第 1 段 · 我的麻烦", "options": [ … 2–3 个 … ]}}
+     ],
+     "notes": "## 自审\\n…"}}
+
+`title` 用「开头」「第 1 段 · 小标题」「收尾」这样的写法，用户靠它知道自己选到哪了。
 """ + _post_help(base, tid) + (LESSON_HELP.format(base=base) if t["feedback"] else "")
 
     if st == "record":

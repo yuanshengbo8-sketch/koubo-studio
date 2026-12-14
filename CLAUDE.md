@@ -14,6 +14,7 @@
 - 选题（`topics` 表）有关卡 `stage`（idea → script → record → edit → publish → done）和状态 `status`（todo 等用户 / claude 等 Claude 接单 / review 等用户确认 / problem 卡住）。规则全在 `app/workflow.py`：`act()` 是用户点的按钮，`claude()` 是 Claude 交回来的东西，`task_text()` 是给 Claude 读的派单说明
 - **AI 的活都不在程序里做**：程序只「派单」。用户把一句指令粘贴给 Claude，Claude 读 `GET /api/claude/task/<id>`（纯文本说明），做完 `POST /api/claude/<id>/<动作>` 交回。改了流程，记得同时改 `task_text()` 里的说明，Claude 只看得到那段话
 - **写稿前先访谈**：选题关里 Claude 先交 `questions`（存在 `topics.interview`，`[{q, why, a}]`），用户在工作台里回答，答案会带进写脚本的单子。这是用户明确要的流程：不了解他为什么做这件事，稿子就只是说明书。不要把「先问」改回默认跳过
+- **脚本是逐段选择题**：Claude 交 `parts`（存在 `topics.script_parts`，每段 2–4 个写法），用户一段一段改字、选定，`workflow.assemble()` 把选中的拼成 `topics.script` 给后面的关卡用。这是用户明确要的交稿形式，不要改回一整篇。改了它跑 `python tools/check_script.py`
 - 每一关都必须用户确认才往下走；发布要确认两次（文案一次，Claude 点发布前在对话里再问一次）。不要加「自动跳过确认」的捷径
 - 视频不在 `data/` 里，在 `config.media_root()`（默认 `D:\视频工作台`，设置里可改）。测试用环境变量 `KOUBO_STUDIO_MEDIA` 指到临时文件夹；备份不含视频
 

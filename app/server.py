@@ -265,6 +265,14 @@ class Handler(BaseHTTPRequestHandler):
                 db.update(t["id"], **f)
                 if "answers" in b:
                     workflow.save_answers(db.get(t["id"]), b["answers"])
+                if "part" in b:
+                    try:
+                        pick = b.get("pick")
+                        workflow.save_part(db.get(t["id"]), int(b["part"]), None if pick is None else int(pick), b.get("texts"))
+                    except workflow.Refused as e:
+                        return self._err(str(e))
+                    except (TypeError, ValueError):
+                        return self._err("这一段没存上，刷新一下页面再试")
                 if "publish" in b:
                     workflow.save_copy(db.get(t["id"]), b["publish"])
                 return self._json(db.get(t["id"]))
