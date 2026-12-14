@@ -188,6 +188,8 @@ function statusOf(t) {
   if (t.status === "problem") return { k: "bad", text: "卡住了，需要你帮忙" };
   if (t.status === "claude") return { k: "info", text: t.stage === "idea" ? "等 Claude 来提问" : "等 Claude 接单 · " + STAGE_FULL[t.stage] };
   if (t.stage === "idea" && t.status === "review") return { k: "warn", text: "Claude 问了你几个问题" };
+  if (t.stage === "script" && phaseOf(t) === "proof" && t.status === "claude") return { k: "info", text: "等 Claude 通读定稿" };
+  if (t.stage === "script" && phaseOf(t) === "final" && t.status === "review") return { k: "warn", text: "定稿好了，等你最后确认" };
   if (t.status === "review") return { k: "warn", text: { script: "脚本等你确认", record: "素材等你确认", edit: "成片等你确认", publish: "文案等你确认" }[t.stage] || "等你确认" };
   return { k: "todo", text: { idea: "写下想法，让 Claude 先问你", record: "等你录视频" }[t.stage] || "等你处理" };
 }
@@ -286,7 +288,7 @@ async function renderHome() {
 
 /* ---------------------------------------------------------------- 选题详情：一关一关往下走 */
 let TOPIC = null, topicKey = "", editingScript = false;
-const topicSig = (t) => [t.stage, t.status, t.interview.length, t.script.length, t.files["素材"].length, t.files["成片"].length, t.events.length].join("|");
+const topicSig = (t) => [t.stage, t.status, phaseOf(t), t.interview.length, t.script.length, t.files["素材"].length, t.files["成片"].length, t.events.length].join("|");
 const typing = () => { const a = document.activeElement; return a && /^(TEXTAREA|INPUT)$/.test(a.tagName) && a.type !== "checkbox" && a.value; };
 
 function dispatchCard(t, what, sub) {
@@ -344,23 +346,27 @@ const readCopy = () => Object.fromEntries($$(".plat").map((el) => [el.dataset.p,
 const LETTERS = "ABCD";
 let partIdx = null;   // 现在看的是第几段；等于段数时是「全文」
 const partsOf = (t) => (t.script_parts && t.script_parts.parts) || [];
+const phaseOf = (t) => (t.script_parts && t.script_parts.phase) || "";
+const SKIP = -1;   // 这一段不要
+const pickLabel = (p) => (p.pick === SKIP ? "不要" : LETTERS[p.pick]);
 function chooserHtml(t) {
   const parts = partsOf(t), n = parts.length;
   if (partIdx === null || partIdx > n) { const f = parts.findIndex((p) => p.pick == null); partIdx = f < 0 ? n : f; }
   const pickedN = parts.filter((p) => p.pick != null).length;
-  const dots = `<div class="pdots" role="tablist" aria-label="脚本的每一段">${parts.map((p, i) => `<button data-do="goto" data-i="${i}" role="tab" aria-selected="${i === partIdx}" title="${esc(p.title)}" class="${i === partIdx ? "on" : ""} ${p.pick != null ? "ok" : ""}">${p.pick != null ? LETTERS[p.pick] : i + 1}</button>`).join("")}<button data-do="goto" data-i="${n}" role="tab" aria-selected="${partIdx === n}" class="sum ${partIdx === n ? "on" : ""}">全文</button></div>`;
+  const dots = `<div class="pdots" role="tablist" aria-label="脚本的每一段">${parts.map((p, i) => `<button data-do="goto" data-i="${i}" role="tab" aria-selected="${i === partIdx}" title="${esc(p.title)}" class="${i === partIdx ? "on" : ""} ${p.pick === SKIP ? "skip" : p.pick != null ? "ok" : ""}">${p.pick === SKIP ? "–" : p.pick != null ? LETTERS[p.pick] : i + 1}</button>`).join("")}<button data-do="goto" data-i="${n}" role="tab" aria-selected="${partIdx === n}" class="sum ${partIdx === n ? "on" : ""}">全文</button></div>`;
   if (partIdx >= n) {
     const notes = (t.script_parts.notes || "").trim();
     return `<section class="card stage-card" id="chooser">
-      <div class="row"><h2 style="margin:0">${pickedN === n ? "都选好了，通读一遍" : `还有 ${n - pickedN} 段没选`}</h2><span class="spacer"></span><span class="chip count">已选 ${pickedN} / ${n}</span></div>
+      <div class="row"><h2 style="margin:0">${pickedN === n ? "都定好了，通读一遍" : `还有 ${n - pickedN} 段没定`}</h2><span class="spacer"></span><span class="chip count">已定 ${pickedN} / ${n}</span></div>
       ${dots}
-      <p class="muted">${pickedN === n ? "从头读一遍，顺不顺口。哪段想换，点「改」回去重选。" : "没选的段先按 A 显示。点「去选」把它们选完，才能确认。"}</p>
-      ${parts.map((p, i) => { const o = p.options[p.pick ?? 0]; return `<div class="sumrow ${p.pick == null ? "todo" : ""}">
+      <p class="muted">${pickedN === n ? "从头读一遍，大意对不对。哪段想换，点「改」回去重选。错别字、标点、衔接不用你操心：确认后 Claude 会通读一遍把关，再告诉你它打算怎么剪。" : "没定的段先按 A 显示。点「去选」把它们定下来（选一个，或者点「这段不要」），才能确认。"}</p>
+      ${parts.map((p, i) => { if (p.pick === SKIP) return `<div class="sumrow skipped"><div class="row"><b>${esc(p.title)}</b><span class="st">这段不要</span><span class="spacer"></span><button class="btn sm ghost" data-do="goto" data-i="${i}">改</button></div></div>`;
+        const o = p.options[p.pick ?? 0]; return `<div class="sumrow ${p.pick == null ? "todo" : ""}">
         <div class="row"><b>${esc(p.title)}</b>${p.pick != null ? `<span class="st ok">选了 ${LETTERS[p.pick]}</span>` : `<span class="st warn">还没选</span>`}<span class="spacer"></span><button class="btn sm ghost" data-do="goto" data-i="${i}">${p.pick != null ? "改" : "去选"}</button></div>
         <p class="pre">${esc(o.text)}</p>
         ${o.shoot || o.edit ? `<div class="small muted">${o.shoot ? `拍：${esc(o.shoot)}` : ""}${o.shoot && o.edit ? "　" : ""}${o.edit ? `剪：${esc(o.edit)}` : ""}</div>` : ""}</div>`; }).join("")}
       ${notes ? `<details class="fb"><summary>Claude 的自审，和需要你确认的地方</summary><div class="md" style="margin-top:10px">${md(notes)}</div></details>` : ""}
-      <div class="row" style="margin-top:16px"><button class="btn primary" data-do="approve_script" ${pickedN === n ? "" : "disabled"}>${ico("check")}确认脚本，去录制</button></div>
+      <div class="row" style="margin-top:16px"><button class="btn primary" data-do="approve_script" ${pickedN === n ? "" : "disabled"}>${ico("send")}就这样，请 Claude 通读定稿</button></div>
       ${fbBox("哪些写法都不满意？让 Claude 重写", "比如：第 3 段几个写法都太长；整体再口语一点；收尾换个说法")}
     </section>`;
   }
@@ -377,7 +383,8 @@ function chooserHtml(t) {
     </div>`).join("")}
     <div class="row" style="margin-top:14px">
       <button class="btn sm ghost" data-do="goto" data-i="${partIdx - 1}" ${partIdx ? "" : "disabled"}>← 上一段</button>
-      <span class="spacer"></span><button class="btn sm ghost" data-do="goto" data-i="${partIdx + 1}">${partIdx + 1 < n ? "先跳过 →" : "看全文 →"}</button></div>
+      ${/互动引导/.test(p.title) ? "" : `<button class="btn sm ${p.pick === SKIP ? "" : "ghost"}" data-do="pick" data-k="${SKIP}">${p.pick === SKIP ? "已定：这段不要" : "这段不要，跳过"}</button>`}
+      <span class="spacer"></span><button class="btn sm ghost" data-do="goto" data-i="${partIdx + 1}">${partIdx + 1 < n ? "等会儿再选 →" : "看全文 →"}</button></div>
   </section>`;
 }
 
@@ -405,8 +412,16 @@ function stageHtml(t) {
       <div class="row"><button class="btn primary" data-do="send_interview">${ico("send")}让 Claude 先问我几个问题</button>
         <button class="btn ghost" data-do="send_script">想法已经写得很全了，直接写脚本</button><span class="small muted" id="saved"></span></div>
     </section>`;
+  if (st === "script" && ss === "claude" && phaseOf(t) === "proof") return dispatchCard(t, "请 Claude 通读定稿，告诉你它打算怎么剪", "复制下面这句话，粘贴到 Claude。它会把你选出来的全文从头读一遍，查错别字、标点和衔接，列出改了哪里，再写一份剪辑方案（画面、字幕、BGM、音效）。交回来你再确认一次。");
   if (st === "script" && ss === "claude") return dispatchCard(t, "写拍剪脚本");
-  if (st === "script" && partsOf(t).length) return chooserHtml(t);
+  if (st === "script" && partsOf(t).length && phaseOf(t) !== "final") return chooserHtml(t);
+  if (st === "script" && phaseOf(t) === "final") return `<section class="card stage-card">
+      <div class="row"><h2 style="margin:0">定稿好了，最后看一遍</h2><span class="spacer"></span><button class="btn sm" data-do="toggle_edit">${editingScript ? "看排版好的" : "自己改几个字"}</button></div>
+      <p class="muted">Claude 把你选的全文通读了一遍。先看「改了哪些地方」同不同意，再看「剪辑方案」是不是你想要的样子。都行就确认，去录制。</p>
+      ${editingScript ? `<div class="field"><textarea id="scriptEdit" rows="26" class="mono">${esc(t.script)}</textarea></div>` : `<div class="md">${md(t.script)}</div>`}
+      <div class="row" style="margin-top:16px"><button class="btn primary" data-do="approve_script">${ico("check")}确认定稿，去录制</button><button class="btn" data-do="reselect">回去重新选几段</button></div>
+      ${fbBox("稿子或剪辑方案想调整？告诉 Claude", "比如：第 2 处不要改，用我原来的说法；BGM 想要更轻快的；音效太多了，只留转场")}
+    </section>`;
   if (st === "script") return `<section class="card stage-card">
       <div class="row"><h2 style="margin:0">脚本写好了，你看看</h2><span class="spacer"></span><button class="btn sm" data-do="toggle_edit">${editingScript ? "看排版好的" : "自己改几个字"}</button></div>
       <p class="muted">满意就确认，进入录制。不满意就把意见告诉 Claude，让它再改。</p>
@@ -501,12 +516,14 @@ function bindTopic() {
     if (voice) { const v = voice; stopVoice(); await new Promise((ok) => setTimeout(ok, 400)); if (voice === v) endVoice(); }
     const act = b.dataset.do, fb = $("#fb")?.value.trim() || "";
     if (act === "copy") return copyText(t.instruction);
+    if (act === "reselect") { partIdx = partsOf(t).length; return topicAct("send_script", { reselect: true }); }
     if (act === "goto" || act === "pick") {
       const parts = partsOf(t), onPart = partIdx < parts.length, texts = $$("[data-opt]").map((x) => x.value);
       try {
         if (act === "pick") {
           await save({ part: partIdx, pick: +b.dataset.k, texts });
           parts[partIdx].pick = +b.dataset.k;
+          if (+b.dataset.k !== SKIP && !texts[+b.dataset.k].trim()) return toast("这个写法是空的。不想要这一段的话，点下面的「这段不要，跳过」", 4500);
           const nxt = parts.findIndex((p, i) => i > partIdx && p.pick == null);      // 往后找下一段没选的；后面都选了就回头找；全选了就看全文
           const any = parts.findIndex((p) => p.pick == null);
           partIdx = nxt >= 0 ? nxt : any >= 0 ? any : parts.length;

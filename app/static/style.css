@@ -443,3 +443,6 @@ textarea.mono { font: 13px/1.7 var(--mono); }
 .sumrow { padding: 12px 0; border-top: 1px solid var(--line); }
 .sumrow .pre { margin: 6px 0 4px; font-size: 16px; line-height: 1.7; color: var(--ink); }
 .sumrow.todo .pre { color: var(--ink-3); }
+
+.pdots button.skip { background: var(--fill-2); color: var(--ink-3); text-decoration: line-through; }
+.sumrow.skipped b { color: var(--ink-3); text-decoration: line-through; }

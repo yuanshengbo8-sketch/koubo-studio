@@ -105,15 +105,29 @@ def act(t, action, b):
         else:
             need("script", "review", "problem")
         db.update(tid, stage="script", status="claude", feedback=note, problem="")
+        sp = t["script_parts"] or {}
+        if st == "script" and sp.get("phase") == "final":
+            if b.get("reselect"):      # 回去重新选段
+                db.update(tid, script_parts=dict(sp, phase=""), status="review", script=assemble(sp))
+                db.log(tid, "me", "回去重新选几段")
+                return db.get(tid)
+            db.update(tid, script_parts=dict(sp, phase="proof"))
+            db.log(tid, "me", f"让 Claude 改定稿：{note or '（没写意见）'}")
+            return db.get(tid)
         db.log(tid, "me", "派给 Claude 写拍剪脚本" if st == "idea" else f"让 Claude 改脚本：{note or '（没写意见）'}")
     elif action == "approve_script":
         need("script", "review")
-        parts = (t["script_parts"] or {}).get("parts") or []
-        if parts:      # 分段选择题：每一段都要选定一个写法
+        sp = t["script_parts"] or {}
+        parts = sp.get("parts") or []
+        if parts and sp.get("phase") != "final":      # 分段选择题：每段都要定下来（选一个，或者不要），然后交给 Claude 通读定稿
             left = [p["title"] for p in parts if p.get("pick") is None]
             if left:
-                raise Refused("还有没选的：" + "、".join(left[:4]) + ("…" if len(left) > 4 else ""))
-            db.update(tid, script=assemble(t["script_parts"]))
+                raise Refused("还有没定的：" + "、".join(left[:4]) + ("…" if len(left) > 4 else "") + "。每段选一个写法，不想要的段点「这段不要」")
+            if all(p["pick"] == SKIP for p in parts):
+                raise Refused("每一段都不要的话，就没有稿子了")
+            db.update(tid, script_parts=dict(sp, phase="proof"), script=assemble(sp), status="claude", feedback="", problem="")
+            db.log(tid, "me", "每段都选好了，请 Claude 通读定稿、给剪辑方案")
+            return db.get(tid)
         elif not (b.get("script") or t["script"]).strip():
             raise Refused("脚本是空的")
         elif b.get("script"):
@@ -178,6 +192,7 @@ def act(t, action, b):
 
 
 LETTERS = "ABCD"
+SKIP = -1      # pick 的特殊值：这一段用户不要
 CTA_WORDS = {"点赞": "赞", "收藏": "收藏|藏起来|存下来", "评论": "评论|留言", "进群": "群"}   # 互动引导里必须出现的四个动作
 
 
@@ -199,10 +214,12 @@ def clean_parts(raw):
     return out
 
 
-def assemble(sp):
-    """把每一段选定的写法拼成一份完整的拍剪脚本（Markdown）。没选的段先用 A。"""
+def assemble(sp, notes=True):
+    """把每一段选定的写法拼成一份完整的拍剪脚本（Markdown）。没选的段先用 A，不要的段跳过。"""
     lines = ["## 口播稿", ""]
     for p in (sp or {}).get("parts") or []:
+        if p.get("pick") == SKIP:
+            continue
         o = p["options"][p["pick"] if p.get("pick") is not None else 0]
         lines += [f"**{p['title']}**", o["text"]]
         if o.get("shoot"):
@@ -210,7 +227,7 @@ def assemble(sp):
         if o.get("edit"):
             lines.append(f"- 剪：{o['edit']}")
         lines.append("")
-    if (sp or {}).get("notes"):
+    if notes and (sp or {}).get("notes"):
         lines += [sp["notes"].strip(), ""]
     return "\n".join(lines)
 
@@ -226,9 +243,12 @@ def save_part(t, i, pick=None, texts=None):
         if k < len(p["options"]) and str(text or "").strip():
             p["options"][k]["text"] = str(text).strip()[:2000]
     if pick is not None:
-        if not 0 <= pick < len(p["options"]):
+        if pick == SKIP and "互动引导" in p["title"]:
+            raise Refused("「互动引导」是你定的每条视频都要有的一段，不能跳过。嫌长可以选最短的那个写法，或者直接在框里删改")
+        if pick != SKIP and not 0 <= pick < len(p["options"]):
             raise Refused("没有这个选项")
         p["pick"] = pick
+        sp["phase"] = ""      # 改了选择，之前的定稿就不算数了
     sp["parts"] = parts
     db.update(t["id"], script_parts=sp, script=assemble(sp))
     return db.get(t["id"])
@@ -313,6 +333,18 @@ def claude(t, kind, b):
         sp = {"parts": parts, "notes": str(b.get("notes") or "").strip()[:20000]}
         db.update(tid, script_parts=sp, script=assemble(sp), status="review", problem="")
         db.log(tid, "claude", f"交了拍剪脚本（{len(sp['parts'])} 段，每段几个写法），等你一段一段选")
+        return db.get(tid)
+    if kind == "final":
+        need("script")
+        sp = t["script_parts"] or {}
+        if sp.get("phase") != "proof":
+            raise Refused("现在不是通读定稿这一步。重新读一次任务说明：/api/claude/task/" + str(tid))
+        s = str(b.get("script") or "").strip()
+        miss = [h for h in ("## 定稿口播稿", "## 改了哪些地方", "## 剪辑方案") if h not in s]
+        if len(s) < 50 or miss:
+            raise Refused("定稿里少了这几节：" + "、".join(miss or ["正文"]) + "。按任务说明里的结构交")
+        db.update(tid, script=s[:100000], script_parts=dict(sp, phase="final"), status="review", problem="")
+        db.log(tid, "claude", "通读完了，交了定稿和剪辑方案，等你最后确认")
         return db.get(tid)
     if kind == "avatar":
         need("record")
@@ -454,13 +486,72 @@ def task_text(t, base):
 交完就停下，告诉用户去工作台回答。用户答完会再派一张写脚本的单。
 """ + _post_help(base, tid)
 
+    if st == "script" and (t["script_parts"] or {}).get("phase") == "proof":
+        return head + fb + prob + qa + f"""
+## 要做的事：通读定稿 + 给出剪辑方案
+
+用户已经一段一段选完了（有的段他改过字，有的段他选择不要）。下面是他选出来拼成的全文。**这是他定下来的内容，你的任务是把关，不是重写。**
+
+{assemble(t["script_parts"], notes=False)}
+
+### 第一步：通读，挑错
+
+稿子是几段拼起来的，最容易出问题的是衔接。逐句检查：
+
+- 错别字、标点（口播稿标点就是气口：该停的地方有没有句号，一口气念不完的长句要断开）
+- 语句通不通顺，读出来别不别扭；段和段之间接不接得上（上一段的最后一句和下一段的第一句连起来念一遍）
+- 有没有前后重复说同一件事、同一个词连着出现好几次
+- 事实前后一致不一致（数字、名字、说法）
+- 点赞、收藏、评论、进群四个动作和各自的好处还在不在
+- 用户跳过了某一段的话，前后还接不接得上
+
+**改动要小**：只改错的和不顺的，不改意思，不换掉用户自己的说法，不加新内容。没问题就不改，老实说「没有要改的」。
+每一处改动都要列出来：原来怎么写 → 改成什么 → 为什么。拿不准的事实不要自己改，列进「需要你确认」。
+
+### 第二步：告诉用户你打算怎么剪
+
+用户要在这里看到你的剪辑想法，同意了才往下走。按这条视频的内容具体写，不要写放之四海而皆准的套话：
+
+- **出镜方式**：看上面「用户的风格」里有没有说用数字人（数字分身 + 他自己的声音）。是的话按数字人来设计：数字人画面占多少、什么时候切走
+- **整体节奏**：大概多长、哪里快哪里慢、几秒换一次画面
+- **每一段的画面**：哪段是人、哪段是录屏 / B-roll / 动画，要用户提前准备什么素材（比如要录哪几段屏）
+- **字幕**：样式、哪些词要放大强调
+- **BGM**：什么风格和情绪、音量大概多少、从哪里进、哪里收、哪里要压低或停一下
+- **音效**：哪几个点用什么音效（转场、强调、点击、图标弹出），宁少勿多
+- **封面和标题**：一个想法就行
+- 风格本里如果已经定了固定的 BGM / 音效 / 包装，就照那个用，并说明你用了哪条；没有定的地方，说你的想法，并在最后提一句「这些如果满意可以固定下来，以后每条都这样」
+
+### 交回
+
+`final`，body 是 `{{"script": "<整份 Markdown>"}}`，结构固定：
+
+    ## 定稿口播稿
+    **开头**
+    口播词……
+    - 拍：……
+    - 剪：……
+    （每一段都这样，保留用户选的那个写法的拍 / 剪提示，可以按你的剪辑方案微调）
+
+    ## 改了哪些地方
+    1. 第 2 段：「原来的话」→「改后的话」。原因
+    （没有就写「通读了一遍，没有要改的」）
+
+    ## 需要你确认
+    （没有就不写这一节）
+
+    ## 剪辑方案
+    ……
+
+    ## 预计时长
+""" + _post_help(base, tid) + (LESSON_HELP.format(base=base) if t["feedback"] else "")
+
     if st == "script":
         prev = ""
         old = (t["script_parts"] or {}).get("parts") or []
         if old:      # 上一版是选择题：告诉 Claude 用户每段选了哪个、改成了什么
             rows = []
             for p in old:
-                rows.append(f"**{p['title']}**" + ("（用户还没选）" if p.get("pick") is None else ""))
+                rows.append(f"**{p['title']}**" + ("（用户还没选）" if p.get("pick") is None else "（用户说这段不要：新一版里去掉它，或者换个角度重写）" if p.get("pick") == SKIP else ""))
                 for k, o in enumerate(p["options"]):
                     mark = " ← 用户选了这个" if p.get("pick") == k else ""
                     rows.append(f"- {LETTERS[k]}{mark}：{o['text']}")
