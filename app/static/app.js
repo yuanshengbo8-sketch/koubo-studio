@@ -116,6 +116,69 @@ function renderStart() {
   $("#obClose").onclick = async () => { await api("/api/settings", { welcome_done: true }); await refresh(); location.hash = "#/home"; route(); };
 }
 
+/* ---------------------------------------------------------------- 语音输入
+   用浏览器自带的语音识别（Edge / Chrome）。每个能打字的大输入框下面都有一个「语音输入」按钮：
+   点一下开始说，再点一下停。识别出来的字接在输入框里原有内容的后面，停下时自动保存。 */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const WIN_H = "也可以点一下输入框，按 Win + H，用 Windows 自带的语音输入。";
+let voice = null;   // 正在听的那一次：{ rec, ta, btn, tip, base }
+const dictating = () => !!voice;
+function stopVoice() { if (voice) { try { voice.rec.stop(); } catch {} } }
+function endVoice(msg) {
+  if (!voice) return;
+  const { ta, btn, tip } = voice; voice = null;
+  btn.classList.remove("on"); btn.querySelector("span").textContent = "语音输入"; btn.setAttribute("aria-pressed", "false");
+  tip.textContent = msg || "";
+  ta.dispatchEvent(new Event("input", { bubbles: true }));
+  if (typeof ta.onblur === "function") ta.onblur({ target: ta });   // 说完就保存，不用再点别处
+}
+function startVoice(ta, btn, tip) {
+  if (voice) { const same = voice.ta === ta; stopVoice(); if (same) return; }
+  if (!SR) { tip.textContent = "这个浏览器不支持语音输入，请用 Edge 或 Chrome 打开工作台。" + WIN_H; return; }
+  const rec = new SR();
+  rec.lang = "zh-CN"; rec.continuous = true; rec.interimResults = true;
+  const head = ta.value && !/[\s，。！？、\n]$/.test(ta.value) ? ta.value + "，" : ta.value;
+  voice = { rec, ta, btn, tip, base: head };
+  let finalText = "";
+  rec.onstart = () => { btn.classList.add("on"); btn.querySelector("span").textContent = "正在听，点一下停"; btn.setAttribute("aria-pressed", "true"); tip.textContent = "说吧，我在听…"; };
+  rec.onresult = (e) => {
+    let interim = "";
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const r = e.results[i];
+      if (r.isFinal) finalText += r[0].transcript; else interim += r[0].transcript;
+    }
+    if (!voice) return;
+    ta.value = voice.base + finalText + interim;
+    ta.scrollTop = ta.scrollHeight;
+  };
+  rec.onerror = (e) => {
+    const why = {
+      "not-allowed": "浏览器没允许用麦克风。点地址栏左边的小图标，把「麦克风」改成允许，再点一次。",
+      "service-not-allowed": "浏览器没允许用麦克风。点地址栏左边的小图标，把「麦克风」改成允许，再点一次。",
+      "audio-capture": "没找到麦克风。看看麦克风有没有插好、有没有被别的软件占用。",
+      "network": "连不上语音识别服务（Chrome 在国内经常这样）。换成 Edge 浏览器打开工作台试试。" + WIN_H,
+      "no-speech": "没听到声音。离麦克风近一点，再点一次。",
+    }[e.error];
+    if (e.error !== "aborted") voice && (voice.err = why || "语音输入出了点问题，再点一次试试。" + WIN_H);
+  };
+  rec.onend = () => { if (voice && voice.rec === rec) { if (voice) ta.value = voice.base + finalText; endVoice(voice.err || (finalText ? "已写进去并保存。说错的地方直接改字就行。" : "")); } };
+  try { ta.focus(); rec.start(); }
+  catch { voice = null; tip.textContent = "没能打开语音输入，再点一次试试。" + WIN_H; }
+}
+/* 给页面里每个可以写字的大输入框配一个按钮（只读的不配，已经配过的不重复配） */
+function addMics(root = view) {
+  $$("textarea", root).forEach((ta) => {
+    if (ta.readOnly || ta.dataset.mic) return;
+    ta.dataset.mic = "1";
+    const row = document.createElement("div"); row.className = "mic-row";
+    row.innerHTML = `<button type="button" class="btn sm mic" aria-pressed="false">${ico("mic")}<span>语音输入</span></button><span class="small muted" aria-live="polite"></span>`;
+    ta.insertAdjacentElement("afterend", row);
+    const btn = row.firstChild, tip = row.lastChild;
+    btn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); startVoice(ta, btn, tip); };
+  });
+}
+window.addEventListener("hashchange", stopVoice);
+
 /* ---------------------------------------------------------------- 通用：关卡、状态、小工具 */
 const STAGES = [["idea", "选题"], ["script", "脚本"], ["record", "录制"], ["edit", "剪辑"], ["publish", "分发"]];
 const STAGE_FULL = { idea: "选题", script: "拍剪脚本", record: "录制", edit: "ChatCut 剪辑", publish: "分发", done: "已发布" };
@@ -369,7 +432,7 @@ function paintTopic() {
     <div class="row" style="margin-top:18px">
       ${t.stage !== "idea" ? `<button class="btn sm ghost" data-do="back">退回上一关</button>` : ""}
       <span class="spacer"></span><button class="btn sm ghost danger" data-do="delete">删除这个选题</button></div>`;
-  bindTopic();
+  bindTopic(); addMics();
 }
 async function topicAct(action, extra = {}) {
   try { await api(`/api/topics/${TOPIC.id}/action`, { action, ...extra }); await loadTopic(true); refresh(); }
@@ -392,6 +455,7 @@ function bindTopic() {
   }));
   view.onclick = async (e) => {
     const b = e.target.closest("[data-do]"); if (!b) return;
+    if (voice) { const v = voice; stopVoice(); await new Promise((ok) => setTimeout(ok, 400)); if (voice === v) endVoice(); }
     const act = b.dataset.do, fb = $("#fb")?.value.trim() || "";
     if (act === "copy") return copyText(t.instruction);
     if (act === "open") { try { await api(`/api/topics/${t.id}/open`, { sub: b.dataset.sub }); } catch (err) { toast(err.message); } return; }
@@ -454,7 +518,7 @@ async function loadTopic(force) {
   let t;
   try { t = await api(`/api/topics/${id}`); }
   catch { view.innerHTML = `<div class="card empty-state"><h2>找不到这个选题</h2><p class="muted">可能已经被删掉了。</p><a class="btn primary" href="#/home">回选题仓库</a></div>`; return; }
-  if (!force && TOPIC && TOPIC.id === t.id && (topicSig(t) === topicKey || typing() || uploading)) return;
+  if (!force && TOPIC && TOPIC.id === t.id && (topicSig(t) === topicKey || typing() || uploading || dictating())) return;
   if (!TOPIC || TOPIC.id !== t.id) editingScript = false;
   TOPIC = t; paintTopic();
 }
@@ -526,6 +590,7 @@ function renderSettings() {
     try { await api("/api/settings", { media_root: $("#mediaRoot").value.trim(), media_confirmed: true }); await refresh(); renderSettings(); toast("改好了"); }
     catch (err) { toast(err.message, 5000); }
   };
+  addMics();
   $("#memSave").onclick = async () => {
     try { await api("/api/settings", { style_notes: $("#styleNotes").value, lessons: $("#lessons").value }); await refresh(); toast("保存好了，下一张单就会带上"); }
     catch (err) { toast(err.message); }

@@ -413,3 +413,13 @@ textarea.mono { font: 13px/1.7 var(--mono); }
 .qa textarea { margin: 10px 0 0 32px !important; width: calc(100% - 32px) !important; }
 .qa.ro { padding: 10px 0; } .qa.ro b { display: block; margin-bottom: 4px; }
 @media (max-width: 900px) { .qa .hint, .qa textarea { margin-left: 0 !important; width: 100% !important; } }
+
+/* 语音输入 */
+.mic-row { display: flex; gap: 10px; align-items: center; margin: 8px 0 4px; min-height: 30px; flex-wrap: wrap; }
+.qa .mic-row { margin-left: 32px; }
+.btn.mic .ic { color: var(--link); }
+.btn.mic.on { background: var(--bad-soft); color: var(--bad); }
+.btn.mic.on .ic { color: var(--bad); animation: mic-pulse 1.2s var(--ease) infinite; }
+@keyframes mic-pulse { 50% { opacity: .35; } }
+.fb .mic-row { margin-bottom: 10px; }
+@media (max-width: 900px) { .qa .mic-row { margin-left: 0; } }
