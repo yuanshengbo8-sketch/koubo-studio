@@ -1,4 +1,5 @@
-"""检查语音输入按钮：用一个假的「语音识别」顶替浏览器的，看说的话有没有写进输入框并保存。
+"""检查语音输入按钮。先查 Windows 那条路（后台按 Win + H，这里不真的按），
+再用一个假的「语音识别」顶替浏览器的，查 Mac 和面板弹不出来时走的那条路：说的话有没有写进输入框并保存。
 
     python tools/check_voice.py
 
@@ -16,6 +17,7 @@ from playwright.sync_api import sync_playwright  # noqa: E402
 
 PORT = 8770 + 32
 demo = _demo.use_temp_data("voice-")
+os.environ["KOUBO_STUDIO_NO_OPEN"] = "1"   # 不真的弹出 Windows 语音输入
 os.environ["KOUBO_STUDIO_MEDIA"] = str(demo / "media")
 subprocess.run([sys.executable, str(Path(__file__).with_name("seed_demo.py")), str(demo)], check=True, stdout=subprocess.DEVNULL)
 
@@ -49,7 +51,30 @@ with _demo.Server(PORT, demo), sync_playwright() as p:
         browser = p.chromium.launch()
     page = browser.new_page(viewport={"width": 1360, "height": 900})
     page.add_init_script(FAKE)
+    if sys.platform == "win32":
+        calls = []
+        page.on("request", lambda r: calls.append(r.url) if r.url.endswith("/api/voice-typing") else None)
+        page.goto(f"http://127.0.0.1:{PORT}/#/topic/13")
+        page.wait_for_selector(".qa .mic")
+        btn = page.locator(".qa .mic").nth(2)
+        btn.click()
+        page.wait_for_function("document.querySelectorAll('.qa .mic-row')[2].innerText.includes('已弹出')")
+        check("点一下就叫后台弹出 Windows 语音输入", len(calls) == 1, str(calls))
+        check("光标在对应的输入框里", page.evaluate("document.activeElement.id") == "ans2")
+        page.keyboard.insert_text("系统打进来的字")
+        btn.click()
+        page.wait_for_timeout(300)
+        check("再点一下是停，光标没跑掉", len(calls) == 2 and page.evaluate("document.activeElement.id") == "ans2")
+        page.wait_for_timeout(2000)
+        check("不用点别处，说完自动保存", _demo.call(PORT, "/api/topics/13")["interview"][2]["a"] == "系统打进来的字")
+        page.fill("#ans2", "")
+        page.locator("#ans2").blur()
+        page.wait_for_timeout(400)
+    # 下面查浏览器识别那条路：让弹面板这一步失败，应该自动改用浏览器识别
+    page.route("**/api/voice-typing", lambda r: r.fulfill(status=400, content_type="application/json", body='{"error":"x"}'))
+    page.goto(f"http://127.0.0.1:{PORT}/#/home")
     page.goto(f"http://127.0.0.1:{PORT}/#/topic/13")
+    page.reload()
     page.wait_for_selector(".qa .mic")
     check("每个回答框下面都有语音输入按钮", page.locator(".qa .mic").count() == 4, str(page.locator(".qa .mic").count()))
     btn = page.locator(".qa .mic").nth(1)

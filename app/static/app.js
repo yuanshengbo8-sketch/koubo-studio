@@ -117,8 +117,9 @@ function renderStart() {
 }
 
 /* ---------------------------------------------------------------- 语音输入
-   用浏览器自带的语音识别（Edge / Chrome）。每个能打字的大输入框下面都有一个「语音输入」按钮：
-   点一下开始说，再点一下停。识别出来的字接在输入框里原有内容的后面，停下时自动保存。 */
+   每个能打字的大输入框下面都有一个「语音输入」按钮。
+   Windows 上：直接弹出系统自带的语音输入（后台替用户按 Win + H），字由系统打进光标所在的框里，停一会儿自动保存。
+   Mac 上，或者面板没弹出来时：用浏览器自带的语音识别，点一下开始说，再点一下停。 */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const WIN_H = "也可以点一下输入框，按 Win + H，用 Windows 自带的语音输入。";
 let voice = null;   // 正在听的那一次：{ rec, ta, btn, tip, base }
@@ -131,6 +132,17 @@ function endVoice(msg) {
   tip.textContent = msg || "";
   ta.dispatchEvent(new Event("input", { bubbles: true }));
   if (typeof ta.onblur === "function") ta.onblur({ target: ta });   // 说完就保存，不用再点别处
+}
+/* 弹出 Windows 的语音输入。面板是对着光标打字的，所以要先把光标放进框里 */
+async function winVoice(ta, btn, tip) {
+  if (document.activeElement !== ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
+  if (!ta.dataset.autosave) {
+    ta.dataset.autosave = "1";
+    let timer = null;
+    ta.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => { if (ta.isConnected && typeof ta.onblur === "function") ta.onblur({ target: ta }); }, 1500); });
+  }
+  try { await api("/api/voice-typing", {}); tip.textContent = "Windows 语音输入已弹出（在屏幕下方），直接说就行。再点一下按钮就停。"; }
+  catch { startVoice(ta, btn, tip); }
 }
 function startVoice(ta, btn, tip) {
   if (voice) { const same = voice.ta === ta; stopVoice(); if (same) return; }
@@ -174,7 +186,8 @@ function addMics(root = view) {
     row.innerHTML = `<button type="button" class="btn sm mic" aria-pressed="false">${ico("mic")}<span>语音输入</span></button><span class="small muted" aria-live="polite"></span>`;
     ta.insertAdjacentElement("afterend", row);
     const btn = row.firstChild, tip = row.lastChild;
-    btn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); startVoice(ta, btn, tip); };
+    btn.onmousedown = (e) => e.preventDefault();   // 点按钮时光标留在输入框里，不然系统的语音输入会自己停掉
+    btn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); (STATE && STATE.win_voice && !voice ? winVoice : startVoice)(ta, btn, tip); };
   });
 }
 window.addEventListener("hashchange", stopVoice);

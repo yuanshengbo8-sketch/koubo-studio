@@ -10,7 +10,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, backup, config, db, diag, update, workflow
+from . import __version__, backup, config, db, diag, update, winvoice, workflow
 
 STATIC = Path(__file__).resolve().parent / "static"
 
@@ -180,7 +180,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"version": __version__, "stats": db.stats(), "media": workflow.media_status(),
                                "platforms": config.PLATFORMS, "base": self._base(),
                                "settings": config.public(config.load()), "update": update.status(),
-                               "backup": backup.status()})
+                               "backup": backup.status(), "win_voice": winvoice.available()})
         if path == "/api/backup":
             return self._download(backup.make(with_secrets=q.get("keys", ["0"])[0] == "1"), backup.filename(), "application/zip")
         if path == "/api/diagnostics":
@@ -231,6 +231,13 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             return self._upload(int(m.group(1)))
         b = self._body()
+        if path == "/api/voice-typing":
+            try:
+                winvoice.toggle()
+            except OSError as e:
+                diag.log(f"没弹出 Windows 语音输入：{e}")
+                return self._err("没能弹出 Windows 的语音输入")
+            return self._json({"ok": True})
         if path == "/api/restore/undo":
             try:
                 return self._json(backup.undo())

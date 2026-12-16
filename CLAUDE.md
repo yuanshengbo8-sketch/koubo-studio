@@ -25,7 +25,7 @@
 
 - 运行：`python -m app`（默认端口 8770，被占用会自动往后找）
 - **测试、截图、演示一律用临时数据**：设环境变量 `KOUBO_STUDIO_DATA=<临时文件夹>`，或直接用 `tools/` 里的脚本（它们自己会设）。不要对着用户真实的 `data/` 或已安装的那份程序做实验
-- 语音输入用的是浏览器自带的识别（`app.js` 里的 `startVoice` / `addMics`），程序本身不录音、不传音频。改了它跑 `python tools/check_voice.py`（用假的识别器顶替，查写入、保存、出错提示）；真的麦克风只能人来试
+- 语音输入在 Windows 上是后台替用户按 Win + H（`app/winvoice.py`，`POST /api/voice-typing`），弹出系统自带的面板：用户用 Chrome，浏览器识别在国内连不上，他明确要求直接弹这个。Mac 上或弹不出来时才用浏览器识别（`app.js` 里的 `winVoice` / `startVoice` / `addMics`）。程序本身不录音、不传音频。测试时设 `KOUBO_STUDIO_NO_OPEN=1`，不真的按键。改了它跑 `python tools/check_voice.py`（用假的识别器顶替，查写入、保存、出错提示）；真的麦克风只能人来试
 - 发版前：`python tools/smoke_test.py`。加了功能就在里面加一两行检查
 - 改了界面：`python tools/screenshots.py`，然后**打开图片看一眼**。布局问题通常只有放了十几条像样的数据才看得出来
 
