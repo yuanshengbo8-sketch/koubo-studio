@@ -174,6 +174,8 @@ def act(t, action, b):
         need("publish")
         db.update(tid, stage="done", status="todo", done_at=time.time())
         db.log(tid, "me", "标记为已发布")
+    elif action.startswith("recap_"):       # 发布之后：看数据、回评论
+        return recap_act(t, action, b)
     elif action == "back":                  # 退回上一关重做（比如重新录）
         order = ["idea", "script", "record", "edit", "publish", "done"]
         if st in ("idea",):
@@ -261,6 +263,29 @@ def save_answers(t, answers):
     return db.get(t["id"])
 
 
+def set_platforms(t, plats):
+    """改这条要发到哪些平台。文案确认之后才加的平台还没有文案：退回去让 Claude 补写，用户再确认一次。"""
+    tid, old = t["id"], t["platforms"]
+    if plats == old:
+        return
+    db.update(tid, platforms=plats)
+    if t["stage"] != "publish":
+        return
+    pub = t["publish"] or {}
+    names = "、".join(config.PLATFORMS[p] for p in plats)
+    new = [p for p in plats if p not in old and not (pub.get(p) or {}).get("body")]
+    if new and (t["publish_go"] or t["status"] in ("review", "problem")):
+        db.update(tid, status="claude", publish_go=0, problem="",
+                  feedback="新加了平台：" + "、".join(config.PLATFORMS[p] for p in new) + "。只补写新加平台的文案，其他平台的文案原样带回，不要改。")
+        db.log(tid, "me", f"发布平台改成：{names}。新加的平台还没有文案，派给 Claude 补写")
+    elif t["publish_go"] and all((pub.get(p) or {}).get("published_at") for p in plats):
+        db.update(tid, stage="done", status="todo", done_at=time.time())
+        db.log(tid, "me", f"发布平台改成：{names}")
+        db.log(tid, "app", "所有平台都发完了")
+    else:
+        db.log(tid, "me", f"发布平台改成：{names}")
+
+
 def save_copy(t, publish):
     cur = dict(t["publish"] or {})
     for p, v in (publish or {}).items():
@@ -283,7 +308,8 @@ def claude(t, kind, b):
                           f"重新读一次任务说明：/api/claude/task/{tid}")
 
     if kind == "start":
-        db.log(tid, "claude", f"接单了：{STAGE_NAMES[st]}")
+        job = t.get("recap_job") if st == "done" else ""
+        db.log(tid, "claude", f"接单了：{'复盘 · ' + RECAP_JOBS[job] if job else STAGE_NAMES[st]}")
         return db.get(tid)
     if kind == "note":
         db.log(tid, "claude", str(b.get("text") or "")[:2000])
@@ -292,6 +318,13 @@ def claude(t, kind, b):
         msg = str(b.get("message") or "").strip()
         if not msg:
             raise Refused("message 不能为空：写清楚卡在哪、需要用户做什么")
+        if st == "done":                 # 复盘里卡住：不动选题本身的状态，只记在复盘里
+            if not t.get("recap_job"):
+                raise Refused("这条已经发布了，现在没有派给你的活")
+            db.update(tid, recap=dict(t["recap"] or {}, problem=msg[:3000], stuck=t["recap_job"]), recap_job="")
+            db.log(tid, "claude", f"复盘卡住了：{msg}")
+            diag.log(f"选题 #{tid} 复盘（{t['recap_job']}）卡住")
+            return db.get(tid)
         db.update(tid, status="problem", problem=msg[:3000])
         db.log(tid, "claude", f"卡住了：{msg}")
         diag.log(f"选题 #{tid} 在 {st} 关卡住")
@@ -374,6 +407,21 @@ def claude(t, kind, b):
         db.update(tid, status="review", problem="")
         db.log(tid, "claude", "写好了各平台文案，等你确认")
         return db.get(tid)
+    if kind in ("stats", "comments", "replied"):
+        return recap_claude(t, kind, b)
+    if kind == "published" and st == "done":      # 已经发完的：补作品链接，或者补上定时发布实际发出去的时间
+        p = b.get("platform")
+        if p not in t["platforms"]:
+            raise Refused(f"platform 要是这几个之一：{', '.join(t['platforms'])}")
+        pub = dict(t["publish"] or {})
+        row = dict(pub.get(p) or {})
+        if str(b.get("url") or "").strip():
+            row["url"] = str(b["url"]).strip()
+        if b.get("live_at"):
+            row["live_at"] = _epoch(b["live_at"])
+        pub[p] = row
+        db.update(tid, publish=pub)
+        return db.get(tid)
     if kind == "published":
         need("publish")
         if not t["publish_go"]:
@@ -384,6 +432,8 @@ def claude(t, kind, b):
         pub = dict(t["publish"] or {})
         row = dict(pub.get(p) or {})
         row.update({"url": str(b.get("url") or ""), "published_at": time.time()})
+        if b.get("live_at"):
+            row["live_at"] = _epoch(b["live_at"])
         pub[p] = row
         done = all((pub.get(x) or {}).get("published_at") for x in t["platforms"])
         db.update(tid, publish=pub, **({"stage": "done", "status": "todo", "done_at": time.time()} if done else {}))
@@ -391,7 +441,250 @@ def claude(t, kind, b):
         if done:
             db.log(tid, "app", "所有平台都发完了")
         return db.get(tid)
-    raise Refused("未知操作：可以用 start / note / problem / questions / script / avatar / edit / copy / published")
+    raise Refused("未知操作：可以用 start / note / problem / questions / script / avatar / edit / copy / published / stats / comments / replied")
+
+
+# ---------------------------------------------------------------- 发布之后：复盘（看数据、回评论）
+RECAP_PLATFORMS = ("douyin", "xiaohongshu")      # 用户只要分析这两个平台
+METRICS = {"douyin": ("播放", "完播率", "2秒跳出率", "点赞", "评论", "收藏", "分享", "涨粉"),
+           "xiaohongshu": ("曝光", "观看", "点击率", "点赞", "评论", "收藏", "涨粉")}
+RECAP_JOBS = {"stats": "看数据", "comments": "读评论、起草回复", "send": "发评论回复"}
+DAY = 86400
+
+
+def _epoch(v):
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        raise Refused("live_at 要是 Unix 时间（秒），比如 1797724800")
+    if not 1.5e9 < x < 4e9:
+        raise Refused("live_at 要是 Unix 时间（秒），比如 1797724800")
+    return x
+
+
+def recap_plats(t):
+    return [p for p in RECAP_PLATFORMS if p in t["platforms"]]
+
+
+def live_at(t):
+    """这条视频真正发出去的时间：定时发布的看 live_at，否则就是交回「已发布」的时间。"""
+    pub = t["publish"] or {}
+    times = [(pub.get(p) or {}).get("live_at") or (pub.get(p) or {}).get("published_at") or 0 for p in t["platforms"]]
+    return max(times, default=0) or t.get("done_at") or 0
+
+
+def recap_due(t, now=None):
+    """该提醒用户看数据了吗：发出去满 1 天看一次（d2），满 7 天再看一次（d7）。不用看了返回空。"""
+    if t["stage"] != "done" or t.get("recap_job") or not recap_plats(t):
+        return ""
+    rc, live = t["recap"] or {}, live_at(t)
+    age = (now or time.time()) - live
+    if not live or age < DAY or age > 21 * DAY or rc.get("problem"):
+        return ""
+    want = "d7" if age >= 7 * DAY else "d2"
+    after = live + (7 * DAY if want == "d7" else DAY)
+    if want in (rc.get("skip") or []) or any((s.get("at") or 0) >= after for s in rc.get("stats") or []):
+        return ""
+    return want
+
+
+def save_replies(t, rows):
+    """用户在工作台里改回复的字、勾选发不发。已经发出去的不能再改。"""
+    rc = dict(t["recap"] or {})
+    by = {int(x["id"]): x for x in rows or [] if isinstance(x, dict) and str(x.get("id", "")).lstrip("-").isdigit()}
+    out = []
+    for c in rc.get("comments") or []:
+        x = by.get(c["id"])
+        if x and not c.get("sent_at"):
+            c = dict(c)
+            if "reply" in x:
+                c["reply"] = str(x["reply"])[:500]
+            if "send" in x:
+                c["send"] = bool(x["send"])
+        out.append(c)
+    rc["comments"] = out
+    db.update(t["id"], recap=rc)
+    return db.get(t["id"])
+
+
+def comment_to_topic(t, cid):
+    """评论里有人问的问题，存成一个新选题。"""
+    rc = dict(t["recap"] or {})
+    c = next((c for c in rc.get("comments") or [] if c["id"] == cid), None)
+    if not c:
+        raise Refused("找不到这条评论，刷新一下页面再试")
+    if c.get("topic") and db.get(c["topic"]):
+        raise Refused("这条评论已经存成选题了")
+    new = db.add(c["text"][:40], f"来自评论（{config.PLATFORMS[c['platform']]} · {c['author'] or '观众'}）：\n{c['text']}\n\n"
+                                 f"原视频：选题 #{t['id']}「{t['title']}」", t["platforms"])
+    db.log(new, "me", f"从选题 #{t['id']} 的评论里存下来的")
+    rc["comments"] = [dict(x, topic=new) if x["id"] == cid else x for x in rc["comments"]]
+    db.update(t["id"], recap=rc)
+    return db.get(new)
+
+
+def recap_act(t, action, b):
+    tid = t["id"]
+    if t["stage"] != "done":
+        raise Refused("这条还没发布。发完之后才有数据和评论可看")
+    if "comments" in b:
+        t = save_replies(t, b["comments"])
+    rc, job = dict(t["recap"] or {}), t.get("recap_job") or ""
+    note = str(b.get("feedback") or "").strip()[:2000]
+    if action == "recap_skip":
+        due = recap_due(t)
+        if due:
+            rc["skip"] = sorted(set(rc.get("skip") or []) | {due})
+            db.log(tid, "me", "这次的数据不看了")
+    elif action == "recap_cancel":
+        job, rc["problem"], rc["stuck"] = "", "", ""
+        db.log(tid, "me", "取消了派给 Claude 的复盘")
+    elif action == "recap_resume":
+        if not rc.get("problem"):
+            raise Refused("复盘现在没有卡住")
+        job, rc["problem"], rc["note"] = rc.get("stuck") or "stats", "", note
+        rc["stuck"] = ""
+        db.log(tid, "me", f"处理好了，让 Claude 继续：{note or '（没写说明）'}")
+    elif action in ("recap_stats", "recap_comments", "recap_send"):
+        if not recap_plats(t):
+            raise Refused("这条没发到抖音或小红书，复盘现在只看这两个平台")
+        job = action[len("recap_"):]
+        if job == "send":
+            todo = [c for c in rc.get("comments") or [] if c.get("send") and (c.get("reply") or "").strip() and not c.get("sent_at")]
+            if not todo:
+                raise Refused("还没有要发的回复：给想回的评论写上回复、打上勾，再点这个按钮")
+            db.log(tid, "me", f"确认了 {len(todo)} 条回复，派给 Claude 去发")
+        else:
+            db.log(tid, "me", {"stats": "派给 Claude 去看数据", "comments": "派给 Claude 去读评论、起草回复"}[job])
+        rc["problem"], rc["stuck"], rc["note"] = "", "", note
+    else:
+        raise Refused("未知操作")
+    db.update(tid, recap=rc, recap_job=job)
+    return db.get(tid)
+
+
+def recap_claude(t, kind, b):
+    tid, rc, now = t["id"], dict(t["recap"] or {}), time.time()
+    want = {"stats": "stats", "comments": "comments", "replied": "send"}[kind]
+    if t["stage"] != "done" or t.get("recap_job") != want:
+        raise Refused(f"这个选题现在没有在等你做这一步。重新读一次任务说明：/api/claude/task/{tid}")
+    plats = recap_plats(t)
+    if kind == "stats":
+        snap = {}
+        for p in plats:
+            row = (b.get("platforms") or {}).get(p) or {}
+            clean = {k: str(row[k]).strip()[:20] for k in METRICS[p] if row.get(k) is not None and str(row[k]).strip()}
+            if clean:
+                snap[p] = clean
+        if not snap:
+            raise Refused("platforms 里没有读到数据。格式：" + "；".join(f'"{p}": {{' + "、".join(METRICS[p]) + "}" for p in plats))
+        summary = str(b.get("summary") or "").strip()
+        if len(summary) < 20:
+            raise Refused("summary 太短：写清楚哪里好、哪里差、下一条改什么，给不懂数据的人看")
+        rc["stats"] = ((rc.get("stats") or []) + [{"at": now, "platforms": snap, "summary": summary[:3000]}])[-10:]
+        db.log(tid, "claude", "数据看回来了，复盘写好了")
+    elif kind == "comments":
+        raw = b.get("comments")
+        if not isinstance(raw, list):
+            raise Refused('comments 要是一个列表：[{"platform": "douyin", "author": "昵称", "text": "评论原文", "reply": "你起草的回复"}]。没有新评论就交空列表')
+        old = rc.get("comments") or []
+        have = {(c["platform"], c["author"], c["text"]) for c in old}
+        nid, new = max([c["id"] for c in old], default=0), []
+        for x in raw[:60]:
+            if not isinstance(x, dict) or x.get("platform") not in plats or not str(x.get("text") or "").strip():
+                continue
+            key = (x["platform"], str(x.get("author") or "").strip()[:60], str(x["text"]).strip()[:1000])
+            if key in have:
+                continue
+            have.add(key)
+            nid += 1
+            reply = str(x.get("reply") or "").strip()[:500]
+            new.append({"id": nid, "platform": key[0], "author": key[1], "text": key[2], "reply": reply, "send": bool(reply), "sent_at": 0, "at": now})
+        rc["comments"], rc["comments_at"] = (old + new)[-200:], now
+        db.log(tid, "claude", f"读回了 {len(new)} 条新评论，回复起草好了，等你看" if new else "看过了，没有新评论")
+    else:
+        ids = {int(i) for i in b.get("ids") or [] if str(i).isdigit()}
+        todo = [c for c in rc.get("comments") or [] if c.get("send") and (c.get("reply") or "").strip() and not c.get("sent_at")]
+        hit = {c["id"] for c in todo} & ids
+        rc["comments"] = [dict(c, sent_at=now) if c["id"] in hit else c for c in rc.get("comments") or []]
+        left = len(todo) - len(hit)
+        db.log(tid, "claude", f"回复了 {len(hit)} 条评论" + (f"，还有 {left} 条没发上" if left else ""))
+    rc["note"] = ""
+    db.update(tid, recap=rc, recap_job="")
+    return db.get(tid)
+
+
+def recap_text(t, base):
+    import json
+    tid, job, rc = t["id"], t["recap_job"], t["recap"] or {}
+    plats = recap_plats(t)
+    names = "、".join(config.PLATFORMS[p] for p in plats)
+    pub = t["publish"] or {}
+    head = f"# 口播工作台 · 选题 #{tid}「{t['title']}」\n\n这条已经发布了。现在是发布后的复盘：**{RECAP_JOBS[job]}**（只看 {names}）\n" + _memory()
+    head += "\n## 这条发在哪\n\n" + "\n".join(
+        f"- {config.PLATFORMS[p]}：标题「{(pub.get(p) or {}).get('title') or t['title']}」{(pub.get(p) or {}).get('url') or ''}" for p in plats) + "\n"
+    if rc.get("note"):
+        head += f"\n## 用户留的话\n\n{rc['note']}\n"
+    login = "\n没登录、要扫码、要验证：发 `problem` 请用户处理，不要自己输密码或验证码。用用户自己登录好的浏览器。\n"
+    if job == "stats":
+        others = []
+        for o in db.list_topics(view="done"):
+            snaps = (o["recap"] or {}).get("stats") or []
+            if o["id"] != tid and snaps:
+                others.append(f"- #{o['id']}「{o['title']}」：" + json.dumps(snaps[-1]["platforms"], ensure_ascii=False))
+        mine = rc.get("stats") or []
+        return head + (f"\n## 这条上一次看的数据（{time.strftime('%m-%d %H:%M', time.localtime(mine[-1]['at']))}）\n\n"
+                       + json.dumps(mine[-1]["platforms"], ensure_ascii=False) + "\n" if mine else "") + (
+            "\n## 用户以前的视频（拿来比）\n\n" + "\n".join(others[:8]) + "\n" if others else "") + f"""
+## 你要做的：把数据读回来，写一段复盘
+
+1. 打开创作者后台，找到这条作品的数据（入口可能会变，找不到就在后台里找「内容管理」「数据」）：
+   - 抖音：https://creator.douyin.com/creator-micro/content/manage （作品列表里就有播放、完播率、2 秒跳出率）
+   - 小红书：https://creator.xiaohongshu.com/ → 数据 / 笔记管理
+2. 只记页面上真的看到的数字，看不到的那一项就不写，**不要估、不要编**
+3. 顺手看一眼用户前几条视频在同一页上的数字，拿来比（上面有工作台记过的）
+4. 写 summary，给不懂数据的人看，大白话，三件事：**哪里好、哪里差、下一条改什么**。
+   - 2 秒跳出率高 = 开头没抓住人；完播率低 = 中间拖了；点击率低 = 封面和标题不行；收藏高 = 内容有用
+   - 发出去不到一天、数字还很小的时候，直接说「还太早，看不出来」，不要硬下结论
+
+交回：`stats`，body 是
+`{{"platforms": {{{", ".join(f'"{p}": {{' + ", ".join(f'"{k}": ""' for k in METRICS[p]) + "}" for p in plats)}}}, "summary": "……"}}`
+（值照页面上的写，比如 "1234"、"35.4%"。）
+""" + login + _post_help(base, tid) + LESSON_HELP.format(base=base)
+    if job == "comments":
+        old = [c for c in rc.get("comments") or []]
+        return head + (f"\n## 工作台里已经有的评论（{len(old)} 条，不用再交）\n\n" + "\n".join(
+            f"- {config.PLATFORMS[c['platform']]} · {c['author']}：{c['text'][:60]}" for c in old[-40:]) + "\n" if old else "") + f"""
+## 你要做的：把新评论读回来，每条起草一个回复（这一步**不发**）
+
+1. 打开这条作品的评论（入口可能会变，找不到就在后台里找「评论管理」「互动管理」）：
+   - 抖音：https://creator.douyin.com/creator-micro/interactive/comment
+   - 小红书：在创作者后台的笔记管理里打开这条笔记，看评论
+2. 只读这条视频下面、别人写的评论；用户自己的回复、已经回过的不用交
+3. 每条起草一个回复：像用户本人在说话，口语、短（一两句），先接住对方的话再回答；问网址、问怎么用的，按视频里说的引导（比如进粉丝群拿）。
+   广告、骂人、看不懂的：reply 留空，用户自己决定理不理
+4. 评论里有人提需求、问问题，是下一条选题的线索，在 note 里跟用户说一声
+
+交回：`comments`，body 是
+`{{"comments": [{{"platform": "douyin", "author": "昵称", "text": "评论原文，一个字不改", "reply": "你起草的回复"}}]}}`
+没有新评论就交 `{{"comments": []}}`。用户会在工作台里改字、勾选，确认后再派一次单让你去发。
+""" + login + _post_help(base, tid)
+    todo = [c for c in rc.get("comments") or [] if c.get("send") and (c.get("reply") or "").strip() and not c.get("sent_at")]
+    return head + f"""
+## 用户确认要发的回复（{len(todo)} 条）
+
+```json
+{json.dumps([{"id": c["id"], "platform": c["platform"], "author": c["author"], "text": c["text"], "reply": c["reply"]} for c in todo], ensure_ascii=False, indent=2)}
+```
+
+## 你要做的：把这几条回复发出去
+
+用户已经在工作台里逐条看过、改过、勾选了。
+
+- **只发上面列出的这几条，回复的字一个都不要改**，不要顺手回别的评论、不要点赞、不要删评论
+- 在这条作品的评论里找到对应的那条（昵称和原文都对得上），在它下面回复。找不到（被删了、对不上）就跳过，不要回到别人的评论下面
+- 全部发完交一次：`replied`，body 是 `{{"ids": [<发成功的 id>]}}`。没发上的不要写进去，并用 `note` 说一句是哪条、为什么
+""" + login + _post_help(base, tid)
 
 
 def add_lesson(text):
@@ -426,7 +719,8 @@ LESSON_HELP = """
 # ---------------------------------------------------------------- 派单说明（给 Claude 读的）
 def instruction(t, base):
     """一句话，用户复制后粘贴给 Claude。"""
-    return (f"请接一下口播工作台的单：选题 #{t['id']}「{t['title']}」（{STAGE_NAMES[t['stage']]}）。"
+    job = t.get("recap_job") if t["stage"] == "done" else ""
+    return (f"请接一下口播工作台的单：选题 #{t['id']}「{t['title']}」（{'复盘：' + RECAP_JOBS[job] if job else STAGE_NAMES[t['stage']]}）。"
             f"先读 {base}/api/claude/task/{t['id']} 拿到完整说明，照着做，做完按说明交回工作台。")
 
 
@@ -448,6 +742,8 @@ def _post_help(base, tid):
 def task_text(t, base):
     tid, st, ss = t["id"], t["stage"], t["status"]
     head = f"# 口播工作台 · 选题 #{tid}「{t['title']}」\n\n当前关卡：{STAGE_NAMES[st]}（状态 {ss}）\n"
+    if st == "done" and t.get("recap_job"):
+        return recap_text(t, base)
     if ss not in ("claude", "problem") or st == "done":
         return head + "\n这个选题现在**不需要你做什么**（在等用户）。告诉用户这一点就好。\n"
     head += _memory()
@@ -670,10 +966,13 @@ ChatCut 没登录、导入失败、导出失败这类事，不要绕过去，发
 
 - 抖音 `douyin`：标题 ≤ 30 字，有钩子；正文 1–3 句；5 个左右话题标签
 - 小红书 `xiaohongshu`：标题 ≤ 20 字，口语、有情绪；正文分段、可以带少量 emoji，结尾引导互动；5–8 个标签
+- 视频号 `shipinhao`：title 是「短标题」，6–16 个字，不带标点和表情（视频号的要求）；正文 1–3 句，像发给朋友看的，少用网络梗；3–5 个话题标签
 - X `x`：{lang}；正文 ≤ 260 字符；1–2 个标签
 
+上一版文案里已经有、用户也没提意见的平台，原样带回，不要改；已经发布的平台也原样带回。
+
 交回：`copy`，body 是
-`{{"platforms": {{"douyin": {{"title": "", "body": "", "tags": "#a #b"}}, "xiaohongshu": {{...}}, "x": {{...}}}}}}`
+`{{"platforms": {{"douyin": {{"title": "", "body": "", "tags": "#a #b"}}, "xiaohongshu": {{...}}, "shipinhao": {{...}}, "x": {{...}}}}}}`
 （只写上面列出的平台。）用户确认后会再派一次单，让你去发布。
 """ + _post_help(base, tid)
         import json
@@ -695,11 +994,22 @@ ChatCut 没登录、导入失败、导出失败这类事，不要绕过去，发
 
 - 抖音：https://creator.douyin.com/creator-micro/content/upload
 - 小红书：https://creator.xiaohongshu.com/publish/publish
+- 视频号：https://channels.weixin.qq.com/platform/post/create （要用户拿微信扫码登录，先请用户扫好）
 - X：https://x.com/compose/post
 
-每个平台：上传成片 → 填标题、正文、标签 → **点「发布」之前，在对话里跟用户说一声要发哪个平台、等用户回「好」再点**。
+**第一步，先查登录，再动手上传**：把上面要发的平台后台挨个打开，只看登没登录，别的都先不做。哪几个没登录（要扫码、要密码、要验证），一次列给用户，请用户都登好；等用户回一句「好了」，再确认一遍都进得去，然后才开始上传。不要传到一半才发现下一个平台没登录。
 
-- 发完一个平台就交一次：`published`，body 是 `{{"platform": "douyin", "url": "<作品链接，拿不到就留空>"}}`
+第二步，每个平台：上传成片 → 填标题、正文、标签 → 过一遍下面的发布设置 → **点「发布」之前，在对话里跟用户说一声要发哪个平台、等用户回「好」再点**。
+
+发布设置（平台有这一项才做；拿不准就问用户，不要硬选）：
+- 封面：用成片文件夹里的封面图；没有就先问用户要不要做一张
+- 章节：能自动生成就用，生成失败就按脚本手动加
+- 位置、合集：问用户要不要加、加哪个
+- 官方活动、关联热点：只选和内容对得上的，没有合适的就不选，并告诉用户
+- 声明：内容是 AI 生成的要选上「AI 生成」；「原创声明」要同意平台协议，先问用户
+- 发布时间：问用户是立即发还是定时。定时要核对时区：有的平台按电脑时间算，有的按北京时间算（小红书、视频号写着北京时间），填完跟用户说清楚实际是北京时间几点
+
+- 发完一个平台就交一次：`published`，body 是 `{{"platform": "douyin", "url": "<作品链接，拿不到就留空>"}}`。是定时发布的，再带上 `"live_at": <实际会发出去的时间，Unix 秒>`，工作台靠它算什么时候提醒用户看数据
 - 没登录、要验证码、要人脸、上传失败：发 `problem`，请用户处理，不要自己去输密码或验证码
 - 全部发完后做一次复盘：这条从脚本到发布，哪里返工了、为什么。值得留下的记进经验本
 """ + _post_help(base, tid) + LESSON_HELP.format(base=base)
@@ -707,10 +1017,10 @@ ChatCut 没登录、导入失败、导出失败这类事，不要绕过去，发
 
 
 def next_text(topics, base):
-    waiting = [t for t in topics if t["stage"] != "done" and t["status"] == "claude"]
+    waiting = [t for t in topics if (t["stage"] != "done" and t["status"] == "claude") or (t["stage"] == "done" and t.get("recap_job"))]
     if not waiting:
         return "# 口播工作台\n\n现在没有派给你的单。告诉用户：没有待办，所有选题都在等用户自己操作。\n"
-    lines = "\n".join(f"- 选题 #{t['id']}「{t['title']}」· {STAGE_NAMES[t['stage']]}"
+    lines = "\n".join(f"- 选题 #{t['id']}「{t['title']}」· {'复盘：' + RECAP_JOBS[t['recap_job']] if t['stage'] == 'done' else STAGE_NAMES[t['stage']]}"
                       f"{'（发布）' if t['stage'] == 'publish' and t['publish_go'] else ''} → {base}/api/claude/task/{t['id']}"
                       for t in waiting)
     return f"""# 口播工作台 · 待接的单（{len(waiting)} 个）

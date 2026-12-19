@@ -17,11 +17,12 @@ DEFAULTS = {
     "media_root": "",         # 视频放在哪（空 = 默认：有 D 盘就 D:\视频工作台）
     "media_confirmed": False, # 用户在新手引导里确认过存放位置
     "x_lang": "zh+en",        # X 文案语言：zh / en / zh+en
-    "default_platforms": "douyin,xiaohongshu,x",
+    "default_platforms": "douyin,xiaohongshu,shipinhao,x",
     "style_notes": "",        # 我的风格：我是谁、讲给谁听、说话的感觉、字幕和包装的喜好（每张单都会带上）
     "lessons": "",            # 经验本：Claude 每次复盘记下的教训，一行一条（每张单都会带上）
 }
-PLATFORMS = {"douyin": "抖音", "xiaohongshu": "小红书", "x": "X"}
+PLATFORMS = {"douyin": "抖音", "xiaohongshu": "小红书", "shipinhao": "视频号", "x": "X"}
+_OLD_DEFAULT_PLATFORMS = "douyin,xiaohongshu,x"   # 加视频号之前的默认值
 
 
 def media_root() -> Path:
@@ -47,6 +48,8 @@ def _read():
         s.update(json.loads(SETTINGS_PATH.read_text(encoding="utf-8")))
     except Exception:
         pass
+    if s.get("default_platforms") == _OLD_DEFAULT_PLATFORMS:   # 老用户没改过默认平台：跟着新默认走，新选题带上视频号
+        s["default_platforms"] = DEFAULTS["default_platforms"]
     return s
 
 

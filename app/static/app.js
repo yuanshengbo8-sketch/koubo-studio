@@ -197,6 +197,8 @@ const STAGES = [["idea", "选题"], ["script", "脚本"], ["record", "录制"], 
 const STAGE_FULL = { idea: "选题", script: "拍剪脚本", record: "录制", edit: "ChatCut 剪辑", publish: "分发", done: "已发布" };
 const stageIdx = (s) => (s === "done" ? STAGES.length : STAGES.findIndex((x) => x[0] === s));
 function statusOf(t) {
+  if (t.stage === "done" && (t.recap || {}).problem) return { k: "bad", text: "复盘卡住了，需要你帮忙" };
+  if (t.stage === "done" && t.recap_job) return { k: "info", text: "等 Claude 接单 · 复盘" };
   if (t.stage === "done") return { k: "ok", text: "已发布" };
   if (t.status === "problem") return { k: "bad", text: "卡住了，需要你帮忙" };
   if (t.status === "claude") return { k: "info", text: t.stage === "idea" ? "等 Claude 来提问" : "等 Claude 接单 · " + STAGE_FULL[t.stage] };
@@ -260,10 +262,14 @@ async function loadRows() {
   const html = cardsHtml(await api("/api/topics?" + p));
   if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
 }
+const DUE_TEXT = { d2: "发出去满一天了，该看第一次数据", d7: "发出去满七天了，该看最终数据" };
+function dueBanner() {
+  return (STATE.recap_due || []).map((d) => `<a class="banner warn" href="#/topic/${d.id}"><div><b>${DUE_TEXT[d.due]}</b><div class="small" style="margin-top:2px">${esc(d.title)}</div></div><span class="spacer"></span><span class="small">去看看 →</span></a>`).join("");
+}
 function claudeBanner() {
   const n = STATE.stats.claude;
-  if (!n) return "";
-  return `<div class="banner info"><div><b>有 ${n} 张单在等 Claude 接</b><div class="small" style="margin-top:2px">复制下面这句话，粘贴到 Claude 的对话框里，它会一张一张做完交回来。</div></div>
+  if (!n) return dueBanner();
+  return dueBanner() + `<div class="banner info"><div><b>有 ${n} 张单在等 Claude 接</b><div class="small" style="margin-top:2px">复制下面这句话，粘贴到 Claude 的对话框里，它会一张一张做完交回来。</div></div>
     <span class="spacer"></span><button class="btn sm primary" id="copyAll">${ico("copy")}复制给 Claude</button></div>`;
 }
 async function renderHome() {
@@ -301,7 +307,7 @@ async function renderHome() {
 
 /* ---------------------------------------------------------------- 选题详情：一关一关往下走 */
 let TOPIC = null, topicKey = "", editingScript = false;
-const topicSig = (t) => [t.stage, t.status, phaseOf(t), t.interview.length, t.script.length, Object.values(t.files).map((a) => a.map((f) => f.name + f.size).join(",")).join("/"), t.events.length].join("|");
+const topicSig = (t) => [t.stage, t.status, phaseOf(t), t.interview.length, t.script.length, Object.values(t.files).map((a) => a.map((f) => f.name + f.size).join(",")).join("/"), t.events.length, t.recap_job, t.recap_due, JSON.stringify(t.recap || {}).length].join("|");
 const typing = () => { const a = document.activeElement; return a && /^(TEXTAREA|INPUT)$/.test(a.tagName) && a.type !== "checkbox" && a.value; };
 
 function dispatchCard(t, what, sub) {
@@ -360,11 +366,14 @@ function copyForm(t, readonly) {
   return t.platforms.map((p) => { const c = (t.publish || {})[p] || {}; const done = !!c.published_at; return `
     <div class="plat" data-p="${p}">
       <div class="row"><h3>${esc(STATE.platforms[p])}</h3>${done ? `<span class="st ok">已发布</span>${c.url ? `<a class="small" href="${esc(c.url)}" target="_blank" rel="noopener">看作品 →</a>` : ""}` : readonly ? `<span class="st info">等发布</span>` : ""}</div>
-      ${p === "x" ? "" : `<div class="field"><label for="t-${p}">标题</label><input id="t-${p}" data-k="title" value="${esc(c.title || "")}" ${readonly ? "readonly" : ""}></div>`}
+      ${p === "x" ? "" : `<div class="field"><label for="t-${p}">${p === "shipinhao" ? "短标题（6–16 个字）" : "标题"}</label><input id="t-${p}" data-k="title" value="${esc(c.title || "")}" ${readonly ? "readonly" : ""}></div>`}
       <div class="field"><label for="b-${p}">正文</label><textarea id="b-${p}" data-k="body" rows="${p === "xiaohongshu" ? 6 : 3}" ${readonly ? "readonly" : ""}>${esc(c.body || "")}</textarea></div>
       <div class="field"><label for="g-${p}">话题标签</label><input id="g-${p}" data-k="tags" value="${esc(c.tags || "")}" ${readonly ? "readonly" : ""}></div>
     </div>`; }).join("");
 }
+const platEdit = (t) => `<details class="fb"><summary>加一个平台，或者去掉一个</summary>
+  <div class="field"><label>这条准备发到</label>${platChecks(t)}</div>
+  <p class="small muted">新加的平台还没有文案：Claude 会先补写，你确认后再发。已经发过的平台不受影响。</p></details>`;
 const readCopy = () => Object.fromEntries($$(".plat").map((el) => [el.dataset.p, Object.fromEntries($$("[data-k]", el).map((i) => [i.dataset.k, i.value]))]));
 
 /* ---------------------------------------------------------------- 脚本：逐段选择题
@@ -487,16 +496,65 @@ function stageHtml(t) {
   if (st === "publish" && ss === "claude" && !t.publish_go) return dispatchCard(t, "写各平台文案");
   if (st === "publish" && ss === "claude") return dispatchCard(t, "发布到各平台", "复制下面这句话，粘贴到 Claude。它会用你登录好的浏览器去发，每个平台点「发布」之前都会先问你一声。") +
       `<section class="card" style="margin-top:16px"><h2>发布进度</h2>${copyForm(t, true)}
-       <div class="row" style="margin-top:8px"><button class="btn sm ghost" data-do="mark_done">我已经自己发完了，直接标记为已发布</button></div></section>`;
+       <div class="row" style="margin-top:8px"><button class="btn sm ghost" data-do="mark_done">我已经自己发完了，直接标记为已发布</button></div>${platEdit(t)}</section>`;
   if (st === "publish") return `<section class="card stage-card">
       <h2>文案写好了，你看看</h2>
       <p class="muted">可以直接在这里改字。确认后，Claude 会去各平台发布，每个平台点「发布」前还会再问你一次。</p>
       ${copyForm(t)}
       <div class="row" style="margin-top:16px"><button class="btn primary" data-do="approve_publish">${ico("send")}确认文案，开始发布</button></div>
       ${fbBox("整体不满意？让 Claude 重写", "比如：小红书那条太像广告；标题再口语一点")}
+      ${platEdit(t)}
     </section>`;
-  return `<section class="card stage-card ob-finish" style="display:block">
-      <h2>这条已经发布了</h2><div class="pv" style="margin-top:14px">${player(t, finalRel(t))}<div>${copyForm(t, true)}</div></div>
+  return recapHtml(t) + `<details class="card fold"><summary><h2>成片和各平台文案</h2></summary>
+      <div class="pv" style="margin-top:14px">${player(t, finalRel(t))}<div>${copyForm(t, true)}</div></div></details>`;
+}
+/* 发布之后的复盘：看数据、回评论。只看抖音和小红书 */
+const RECAP_JOB = { stats: "去看数据", comments: "读评论、起草回复", send: "发评论回复" };
+const sendable = (rc) => (rc.comments || []).filter((c) => c.send && (c.reply || "").trim() && !c.sent_at);
+function statsHtml(t, rc) {
+  const snaps = (rc.stats || []).slice(-3);
+  if (!snaps.length) return `<p class="muted">还没看过数据。发出去一天后看一次、七天后再看一次就够了：Claude 去后台把数字读回来，告诉你哪里好、哪里差、下一条改什么。</p>`;
+  const last = snaps[snaps.length - 1];
+  return t.recap_plats.filter((p) => snaps.some((s) => s.platforms[p])).map((p) => `
+    <h3 class="rc-h">${esc(STATE.platforms[p])}</h3>
+    <div class="rc-scroll"><table class="rc-table"><thead><tr><th scope="col">指标</th>${snaps.map((s) => `<th scope="col">${fmtTime(s.at)}</th>`).join("")}</tr></thead>
+      <tbody>${STATE.metrics[p].filter((k) => snaps.some((s) => (s.platforms[p] || {})[k] != null)).map((k) => `<tr><th scope="row">${k}</th>${snaps.map((s) => `<td>${esc((s.platforms[p] || {})[k] ?? "—")}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`).join("") +
+    `<h3 class="rc-h">Claude 的复盘 <span class="small muted">${fmtTime(last.at)}</span></h3><div class="quote md">${md(last.summary)}</div>`;
+}
+function commentsHtml(t, rc) {
+  const cs = rc.comments || [];
+  if (!cs.length) return `<p class="muted">${rc.comments_at ? `上次看是 ${fmtTime(rc.comments_at)}，还没有评论。` : "还没读过评论。Claude 会把评论读回来，每条先替你起草一个回复，你改好、勾上，它才去发。"}</p>`;
+  return cs.slice().reverse().map((c) => `<div class="rc-c" data-cid="${c.id}">
+      <div class="row"><span class="st todo">${esc(STATE.platforms[c.platform])}</span><b>${esc(c.author || "观众")}</b>
+        ${c.sent_at ? `<span class="st ok">已回复 · ${fmtTime(c.sent_at)}</span>` : ""}<span class="spacer"></span>
+        ${c.topic ? `<a class="small" href="#/topic/${c.topic}">已存成选题 #${c.topic} →</a>` : `<button class="btn sm ghost" data-do="comment_topic" data-id="${c.id}">存成选题</button>`}</div>
+      <p class="pre rc-text">${esc(c.text)}</p>
+      ${c.sent_at ? `<p class="pre small muted">你回的：${esc(c.reply)}</p>` : `<label class="small muted" for="rp-${c.id}">回复（可以直接改）</label>
+        <textarea id="rp-${c.id}" data-reply="${c.id}" rows="2" placeholder="不想回就空着">${esc(c.reply || "")}</textarea>
+        <label class="check small"><input type="checkbox" data-send="${c.id}" ${c.send ? "checked" : ""}> 发这条回复</label>`}
+    </div>`).join("");
+}
+function recapHtml(t) {
+  const rc = t.recap || {}, n = sendable(rc).length;
+  if (!t.recap_plats.length) return `<section class="card stage-card"><h2>这条已经发布了</h2><p class="muted">复盘现在只看抖音和小红书，这条没发到这两个平台。</p></section>`;
+  if (rc.problem) return `<section class="card stage-card problem">
+    <div class="sc-head"><div class="idle-ic bad">${ico("alert")}</div><div><h2>复盘卡住了，需要你帮忙</h2><p class="muted">Claude 在「${RECAP_JOB[rc.stuck] || "复盘"}」的时候遇到了问题：</p></div></div>
+    <div class="quote">${md(rc.problem)}</div>
+    <div class="field"><label for="fb">处理好了？给 Claude 留句话（可以不写）</label><textarea id="fb" rows="2" placeholder="比如：抖音已经重新登录好了，继续吧"></textarea></div>
+    <div class="row"><button class="btn primary" data-do="recap_resume">处理好了，让 Claude 继续</button><button class="btn ghost" data-do="recap_cancel">先不做了</button></div></section>`;
+  if (t.recap_job) return dispatchCard(t, "复盘 · " + RECAP_JOB[t.recap_job], t.recap_job === "send" ? "复制下面这句话，粘贴到 Claude。它只发你勾选的那几条，回复的字不会改。" : "复制下面这句话，粘贴到 Claude。它会用你登录好的浏览器去后台看，看完把结果交回这里。") +
+    `<div class="row" style="margin:-4px 0 16px"><button class="btn sm ghost" data-do="recap_cancel">先不做了，取消这张单</button></div>`;
+  const due = t.recap_due, noStats = !(rc.stats || []).length;
+  const main = due || (!n && noStats) ? "stats" : n ? "send" : "";
+  return `<section class="card stage-card">
+      <h2>这条已经发布了，接下来看效果</h2>
+      <p class="muted">${t.live_at * 1000 > Date.now() ? `定时在 ${fmtTime(t.live_at)} 发出去。` : `${ago(t.live_at)}发出去的。`}发出去头一两个小时回评论最管用；一天后、七天后各看一次数据。</p>
+      ${due ? `<div class="banner warn" style="margin:14px 0 0"><div><b>${DUE_TEXT[due]}</b></div><span class="spacer"></span><button class="btn sm ghost" data-do="recap_skip">这次不看了</button></div>` : ""}
+      <div class="rc-sec"><div class="row"><h2>数据</h2><span class="spacer"></span><button class="btn sm ${main === "stats" ? "primary" : ""}" data-do="recap_stats">${ico("send")}${noStats ? "让 Claude 去看数据" : "再看一次数据"}</button></div>${statsHtml(t, rc)}</div>
+      <div class="rc-sec"><div class="row"><h2>评论</h2><span class="spacer"></span><button class="btn sm" data-do="recap_comments">${(rc.comments || []).length ? "再读一次新评论" : "让 Claude 去读评论"}</button></div>
+        ${commentsHtml(t, rc)}
+        ${(rc.comments || []).some((c) => !c.sent_at) ? `<div class="row" style="margin-top:14px"><button class="btn ${main === "send" ? "primary" : ""}" data-do="recap_send" id="sendBtn">${ico("send")}<span>${n ? `确认这 ${n} 条，让 Claude 去回复` : "勾上要回的评论，再让 Claude 去回复"}</span></button>
+          <span class="small muted" id="rcSaved">回复是用你的名义发的：只发打了勾的，字照你改好的发。</span></div>` : ""}</div>
     </section>`;
 }
 function paintTopic() {
@@ -535,8 +593,18 @@ function bindTopic() {
   }));
   $$("[data-plat]").forEach((c) => (c.onchange = async () => {
     const plats = $$("[data-plat]").filter((x) => x.checked).map((x) => x.dataset.plat);
-    try { await save({ platforms: plats }); t.platforms = plats; } catch (err) { toast(err.message); c.checked = true; }
+    try { await save({ platforms: plats }); t.platforms = plats; if (t.stage === "publish") { await loadTopic(true); refresh(); } } catch (err) { toast(err.message); c.checked = true; }
   }));
+  const replies = () => $$("[data-reply]").map((x) => ({ id: +x.dataset.reply, reply: x.value, send: $(`[data-send="${x.dataset.reply}"]`).checked }));
+  const saveReplies = async () => {
+    const rows = replies(); await save({ comments: rows });
+    rows.forEach((r) => Object.assign((t.recap.comments || []).find((c) => c.id === r.id) || {}, r));
+    const n = sendable(t.recap).length, lab = $("#sendBtn span");
+    if (lab) lab.textContent = n ? `确认这 ${n} 条，让 Claude 去回复` : "勾上要回的评论，再让 Claude 去回复";
+    if ($("#rcSaved")) $("#rcSaved").textContent = "已保存";
+  };
+  $$("[data-reply]").forEach((x) => (x.onblur = saveReplies));
+  $$("[data-send]").forEach((x) => (x.onchange = saveReplies));
   view.onclick = async (e) => {
     const b = e.target.closest("[data-do]"); if (!b) return;
     if (voice) { const v = voice; stopVoice(); await new Promise((ok) => setTimeout(ok, 400)); if (voice === v) endVoice(); }
@@ -581,6 +649,9 @@ function bindTopic() {
       if (!fb) return toast("先写一句想怎么改");
       return topicAct({ script: "send_script", edit: "redo_edit", publish: "redo_copy" }[t.stage], { feedback: fb });
     }
+    if (act === "comment_topic") { try { const n = await save({ comments: replies(), comment_topic: +b.dataset.id }); toast(`存成选题 #${n.id} 了`); await loadTopic(true); refresh(); } catch (err) { toast(err.message, 4500); } return; }
+    if (act === "recap_send") return topicAct(act, { comments: replies() });
+    if (act === "recap_stats" || act === "recap_comments") return topicAct(act, $$("[data-reply]").length ? { comments: replies() } : {});
     if (act === "mark_done" && !confirm("确定各平台都发完了？")) return;
     topicAct(act, { feedback: fb });
   };

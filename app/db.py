@@ -48,8 +48,13 @@ CREATE INDEX IF NOT EXISTS events_topic ON events(topic_id);
 # 以后加字段写在这里：老用户的数据库启动时自动补上，不用他们做任何事
 EXTRA_COLUMNS = {"interview": "TEXT NOT NULL DEFAULT '[]'",
                  # 分段的脚本：{"parts": [{title, options: [{text, shoot, edit, why}], pick}], "notes": "自审 Markdown"}
-                 "script_parts": "TEXT NOT NULL DEFAULT '{}'"}   # 写稿前的访谈：[{q, why, a}]
-JSON_FIELDS = ("edit_result", "publish", "interview", "script_parts")
+                 "script_parts": "TEXT NOT NULL DEFAULT '{}'",
+                 # 发布后的复盘：{"stats": [{at, platforms: {douyin: {播放: ..}}, summary}], "comments": [{id, platform, author, text, reply, send, sent_at}],
+                 #               "problem": "", "stuck": "卡住时在做的活", "skip": ["d2"]}
+                 "recap": "TEXT NOT NULL DEFAULT '{}'",
+                 # 复盘里派给 Claude 的活：stats 看数据 / comments 读评论 / send 发回复；空着就是没有
+                 "recap_job": "TEXT NOT NULL DEFAULT ''"}   # 写稿前的访谈：[{q, why, a}]
+JSON_FIELDS = ("edit_result", "publish", "interview", "script_parts", "recap")
 
 _local = threading.local()
 _write_lock = threading.Lock()
@@ -111,7 +116,7 @@ def list_topics(q=None, view=None):
     if view == "me":        # 等我处理：要我确认、要我录、卡住了、还没派出去的想法
         sql += " AND stage!='done' AND status IN ('todo','review','problem')"
     elif view == "claude":
-        sql += " AND stage!='done' AND status='claude'"
+        sql += " AND ((stage!='done' AND status='claude') OR (stage='done' AND recap_job!=''))"
     elif view == "done":
         sql += " AND stage='done'"
     return [_row(r) for r in conn().execute(sql + " ORDER BY updated_at DESC", args)]
@@ -155,7 +160,7 @@ def events(topic_id):
 def stats():
     r = conn().execute("""SELECT COUNT(*) n,
         COALESCE(SUM(stage='done'),0) done,
-        COALESCE(SUM(stage!='done' AND status='claude'),0) claude,
+        COALESCE(SUM((stage!='done' AND status='claude') OR (stage='done' AND recap_job!='')),0) claude,
         COALESCE(SUM(stage!='done' AND status IN ('todo','review')),0) me,
         COALESCE(SUM(stage!='done' AND status='problem'),0) problem,
         COALESCE(SUM(stage NOT IN ('idea')),0) started

@@ -462,3 +462,18 @@ textarea.mono { font: 13px/1.7 var(--mono); }
 .fbox button.frow b { font-weight: 500; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
 .fbox-empty { margin: 6px 2px 2px; }
 @media (max-width: 900px) { .fbox { width: 100%; } }
+
+/* 发布之后的复盘：数据表、评论 */
+.rc-sec { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 16px; }
+.rc-sec > .row { margin-bottom: 10px; }
+.rc-h { margin: 14px 0 8px; font-size: 15px; }
+.rc-scroll { overflow-x: auto; }
+.rc-table { border-collapse: collapse; width: 100%; font-size: 14px; font-variant-numeric: tabular-nums; }
+.rc-table th, .rc-table td { text-align: right; padding: 7px 12px; border-top: 1px solid var(--line); white-space: nowrap; }
+.rc-table thead th { border-top: 0; color: var(--ink-3); font-weight: 500; font-size: 13px; }
+.rc-table th:first-child { text-align: left; font-weight: 500; color: var(--ink-2); }
+.rc-c { padding: 14px 0; border-top: 1px solid var(--line); }
+.rc-c:first-of-type { border-top: 0; padding-top: 4px; }
+.rc-c .rc-text { margin: 8px 0; }
+.rc-c textarea { margin: 4px 0 8px; }
+a.banner { text-decoration: none; }

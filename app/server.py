@@ -179,6 +179,9 @@ class Handler(BaseHTTPRequestHandler):
             update.maybe_check()
             return self._json({"version": __version__, "stats": db.stats(), "media": workflow.media_status(),
                                "platforms": config.PLATFORMS, "base": self._base(),
+                               "recap_due": [{"id": t["id"], "title": t["title"], "due": workflow.recap_due(t)}
+                                             for t in db.list_topics(view="done") if workflow.recap_due(t)],
+                               "metrics": workflow.METRICS,
                                "settings": config.public(config.load()), "update": update.status(),
                                "backup": backup.status(), "win_voice": winvoice.available()})
         if path == "/api/backup":
@@ -195,6 +198,7 @@ class Handler(BaseHTTPRequestHandler):
             sub = m.group(2)
             if sub is None:
                 return self._json({**t, "files": workflow.files(t), "events": db.events(t["id"]),
+                                   "recap_due": workflow.recap_due(t), "recap_plats": workflow.recap_plats(t), "live_at": workflow.live_at(t),
                                    "folder_path": str(workflow.folder(t)),
                                    "instruction": workflow.instruction(t, self._base())})
             if sub == "/media":
@@ -268,7 +272,7 @@ class Handler(BaseHTTPRequestHandler):
                     plats = [p for p in b["platforms"] if p in config.PLATFORMS]
                     if not plats:
                         return self._err("至少选一个平台")
-                    f["platforms"] = plats
+                    workflow.set_platforms(t, plats)
                 db.update(t["id"], **f)
                 if "answers" in b:
                     workflow.save_answers(db.get(t["id"]), b["answers"])
@@ -282,6 +286,15 @@ class Handler(BaseHTTPRequestHandler):
                         return self._err("这一段没存上，刷新一下页面再试")
                 if "publish" in b:
                     workflow.save_copy(db.get(t["id"]), b["publish"])
+                if "comments" in b:
+                    workflow.save_replies(db.get(t["id"]), b["comments"])
+                if "comment_topic" in b:
+                    try:
+                        return self._json(workflow.comment_to_topic(db.get(t["id"]), int(b["comment_topic"])))
+                    except workflow.Refused as e:
+                        return self._err(str(e))
+                    except (TypeError, ValueError):
+                        return self._err("没存上，刷新一下页面再试")
                 return self._json(db.get(t["id"]))
             if kind == "open":    # 用电脑打开：选题文件夹、某个子文件夹，或者里面的一个文件
                 d = workflow.folder(t, create=True)
