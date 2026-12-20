@@ -183,7 +183,7 @@ with _demo.Server(PORT, data):
     A({"action": "set_final", "rel": "成片/成片-v2.mp4"})
     tx = text(f"/api/claude/task/{tid}")
     check("发布习惯会带进发布单，换好版本后不再提醒", "北京时间早上八点整" in tx and "这些不用再问" in tx and "发哪一版" not in tx)
-    check("发布说明里保留点发布前再问一次", "再问用户一次" in tx and "SHA-256" in tx)
+    check("发布说明里保留点发布前再问一次", "再问用户一次" in tx and "SHA-256" in tx and "不是停下来的理由" in tx)
     check("发布说明里有视频号的地址和定时提醒", "channels.weixin.qq.com" in text(f"/api/claude/task/{tid}") and "北京时间" in text(f"/api/claude/task/{tid}") and "先查登录" in text(f"/api/claude/task/{tid}"))
     C("published", {"platform": "shipinhao"})
     check("所有平台都发完就是已发布", C("published", {"platform": "x"})["stage"] == "done")
