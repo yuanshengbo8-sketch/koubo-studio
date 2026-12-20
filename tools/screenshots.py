@@ -25,12 +25,14 @@ SHOTS = [
     ("topic-record.png", "#/topic/3", ".stage-card", "light", "demo"),
     ("topic-idea.png", "#/topic/4", ".stage-card", "light", "demo"),
     ("topic-interview.png", "#/topic/13", ".qa", "light", "demo"),
+    ("topic-critic.png", "#/topic/14", ".cr-item", "light", "demo"),
     ("topic-publish.png", "#/topic/5", ".stage-card", "light", "demo"),
     ("topic-problem.png", "#/topic/6", ".stage-card", "light", "demo"),
     ("topic-done.png", "#/topic/8", ".stage-card", "light", "demo"),
     ("settings.png", "#/settings", "#updateCard", "light", "demo"),
     ("home-dark.png", "#/home", ".tcard", "dark", "demo"),
     ("topic-dark.png", "#/topic/1", ".stage-card", "dark", "demo"),
+    ("topic-critic-dark.png", "#/topic/14", ".cr-item", "dark", "demo"),
     ("home-narrow.png", "#/home", ".tcard", "light", "demo"),
     ("topic-narrow.png", "#/topic/3", ".stage-card", "light", "demo"),
 ]
@@ -62,7 +64,7 @@ with sync_playwright() as p:
                 page.goto(f"http://127.0.0.1:{PORT}/{hash_}")
                 page.wait_for_selector(wait_for)
                 page.wait_for_timeout(800)   # 等进场动画播完
-                page.screenshot(path=str(OUT / name), full_page="topic" in name or "narrow" in name)
+                page.screenshot(path=str(OUT / name), full_page="topic" in name or "narrow" in name or "settings" in name)
                 page.close()
                 print("截好了", OUT / name)
     browser.close()

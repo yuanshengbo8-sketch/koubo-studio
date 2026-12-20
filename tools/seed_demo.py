@@ -110,6 +110,14 @@ TOPICS = [
         {"q": "没有它的时候，你是怎么记账的？最烦的是哪一步？", "why": "越具体越好：在哪记、多久记一次、哪次差点出错。", "a": ""},
         {"q": "做的过程里，有没有哪一次差点放弃，或者特别意外的事？", "why": "翻车的经历比顺利的更好看。", "a": ""},
         {"q": "你最希望谁看到这条视频？他看完你想让他做什么？", "why": "比如：跟我一样不想被 App 绑住的人，看完去评论区要安装包。", "a": ""}]}),
+    ("封面标题怎么起", "同一条视频换三个标题，点击率差了一倍。", "edit", "review", 3, {"script": SCRIPT, "critique": {
+        "verdict": "能发，但开头 3 秒还不够抓人：现在第一句是自我介绍，观众不知道这条跟自己有什么关系。先改开头，其他是锦上添花。",
+        "good": ["三个标题并排对比的那张图很清楚", "结尾的四个互动动作都有画面提示"], "at": time.time() - 1 * H,
+        "items": [
+            {"id": 1, "at": "0:00–0:03", "level": "must", "pick": True, "problem": "开头先说「大家好我是…」，前 3 秒没有任何信息，不认识你的人会直接划走。", "fix": "把 0:21 那句「同一条视频，换个标题，点击率差一倍」剪到最前面，自我介绍删掉。"},
+            {"id": 2, "at": "0:34–0:41", "level": "should", "pick": False, "problem": "这 7 秒只有人在说话，画面没有变化，前后都有图解，这里显得空。", "fix": "把正在说的三个标题做成逐条出现的字卡，放在人的上方。"},
+            {"id": 3, "at": "0:52", "level": "should", "pick": True, "problem": "字幕把「点击率」打成了「点机率」。", "fix": "改这一条字幕的字。"},
+            {"id": 4, "at": "全片", "level": "nice", "pick": False, "problem": "背景音乐的大小我量出来比人声低 14 分贝，偏大；实际听感我听不了，请你自己听一下。", "fix": "觉得吵的话，把音乐再降 3–4 分贝。"}]}}),
 ]
 
 db.init()
@@ -135,9 +143,13 @@ for title, idea, stage, status, hours, extra in TOPICS:
         if stage != "record" or status == "review":
             (d / workflow.RAW / "口播-第一遍.mp4").write_bytes(b"\0" * 4096)
             (d / workflow.RAW / "口播-补录.mp4").write_bytes(b"\0" * 2048)
-        if stage in ("publish", "done"):
+        if stage in ("publish", "done") or (stage == "edit" and status == "review"):
             (d / workflow.FINAL / "成片.mp4").write_bytes(b"\0" * 4096)
-            f["edit_result"] = {"final_file": str(d / workflow.FINAL / "成片.mp4"), "chatcut_url": "",
+            last = "成片.mp4"
+            if stage in ("edit", "publish"):      # 改过一版的：成片文件夹里有两版，标着「发这版」的是新的那个
+                (d / workflow.FINAL / "成片-v2.mp4").write_bytes(b"\0" * 5120)
+                last = "成片-v2.mp4"
+            f["edit_result"] = {"final_file": str(d / workflow.FINAL / last), "chatcut_url": "",
                                 "summary": "去掉了 6 处重复和 11 个口癖，总长 82 秒。\n\n- 字幕关键词做了放大\n- 第 3 段的清单做成了逐条出现的动画"}
     if stage == "done":
         f["done_at"] = t
@@ -159,5 +171,8 @@ for title, idea, stage, status, hours, extra in TOPICS:
     db.update(tid, stage=stage, status=status, **f)
     c.execute("UPDATE topics SET updated_at=? WHERE id=?", (t, tid))
 c.commit()
-config.save({"welcome_done": True, "media_confirmed": True})
+config.save({"welcome_done": True, "media_confirmed": True,
+             "style_notes": "我做 AI 工具分享，讲给刚入门的上班族听。说话直接、爱举自己的例子，开头不自我介绍。每条 60–90 秒。",
+             "publish_prefs": "定时发，北京时间早上 8 点。带上位置，不放合集。勾原创声明。封面用平台推荐的 AI 封面，横竖都要挑。",
+             "lessons": "- 12-14 字幕不要挡住脸，放在下三分之一\n- 12-19 定时发布先核对时区：小红书按北京时间，抖音按电脑时间"})
 print(f"放好了 {len(TOPICS)} 个演示选题：{data}")

@@ -53,8 +53,10 @@ EXTRA_COLUMNS = {"interview": "TEXT NOT NULL DEFAULT '[]'",
                  #               "problem": "", "stuck": "卡住时在做的活", "skip": ["d2"]}
                  "recap": "TEXT NOT NULL DEFAULT '{}'",
                  # 复盘里派给 Claude 的活：stats 看数据 / comments 读评论 / send 发回复；空着就是没有
-                 "recap_job": "TEXT NOT NULL DEFAULT ''"}   # 写稿前的访谈：[{q, why, a}]
-JSON_FIELDS = ("edit_result", "publish", "interview", "script_parts", "recap")
+                 "recap_job": "TEXT NOT NULL DEFAULT ''",
+                 # 成片的审核意见：{"job": 正在等 Claude 审, "verdict": 总评, "good": [做得好的], "items": [{id, at, level, problem, fix, pick}], "at": 时间}
+                 "critique": "TEXT NOT NULL DEFAULT '{}'"}   # 写稿前的访谈：[{q, why, a}]
+JSON_FIELDS = ("edit_result", "publish", "interview", "script_parts", "recap", "critique")
 
 _local = threading.local()
 _write_lock = threading.Lock()

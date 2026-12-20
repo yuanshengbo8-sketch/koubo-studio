@@ -307,7 +307,7 @@ async function renderHome() {
 
 /* ---------------------------------------------------------------- 选题详情：一关一关往下走 */
 let TOPIC = null, topicKey = "", editingScript = false;
-const topicSig = (t) => [t.stage, t.status, phaseOf(t), t.interview.length, t.script.length, Object.values(t.files).map((a) => a.map((f) => f.name + f.size).join(",")).join("/"), t.events.length, t.recap_job, t.recap_due, JSON.stringify(t.recap || {}).length].join("|");
+const topicSig = (t) => [t.stage, t.status, phaseOf(t), t.interview.length, t.script.length, Object.values(t.files).map((a) => a.map((f) => f.name + f.size).join(",")).join("/"), t.events.length, t.recap_job, t.recap_due, JSON.stringify(t.recap || {}).length, JSON.stringify(t.critique || {})].join("|");
 const typing = () => { const a = document.activeElement; return a && /^(TEXTAREA|INPUT)$/.test(a.tagName) && a.type !== "checkbox" && a.value; };
 
 function dispatchCard(t, what, sub) {
@@ -333,6 +333,30 @@ const fbBox = (label, ph) => `<details class="fb"><summary>${label}</summary>
   <textarea id="fb" rows="3" placeholder="${ph}"></textarea>
   <div class="row"><button class="btn" data-do="redo">把意见派给 Claude</button></div></details>`;
 
+const CR_LEVEL = { must: ["建议必改", "bad"], should: ["值得改", "warn"], nice: ["可改可不改", ""] };
+function criticBox(t) {
+  const cr = t.critique || {}, items = cr.items || [];
+  if (!cr.at) return `<div class="cr">
+      <h3>发之前，请审核员看一遍</h3>
+      <p class="muted">一个没参与剪辑的审核员会像观众一样把成片从头看到尾，告诉你哪一秒还能更好、具体怎么改。它只提意见，改不改由你定。</p>
+      <div class="row"><button class="btn primary" data-do="send_critic">${ico("send")}请审核员提意见</button>
+        <button class="btn" data-do="approve_edit">不审了，直接确认成片</button></div></div>`;
+  const n = items.filter((x) => x.pick).length;
+  return `<div class="cr">
+      <h3>审核员的意见</h3>
+      <div class="quote">${md(cr.verdict || "")}</div>
+      ${(cr.good || []).length ? `<p class="small muted cr-good">做得好、别动的：${cr.good.map(esc).join("；")}</p>` : ""}
+      ${items.length ? `<p class="small muted">想改哪条就勾哪条，只有勾上的会派给 Claude 改。</p>
+        <div class="cr-list">${items.map((x) => `<label class="cr-item"><input type="checkbox" data-critic="${x.id}" ${x.pick ? "checked" : ""}>
+          <div><div class="row cr-meta"><span class="st ${CR_LEVEL[x.level][1]}">${CR_LEVEL[x.level][0]}</span>${x.at ? `<span class="small muted">${esc(x.at)}</span>` : ""}</div>
+            <div>${esc(x.problem)}</div><div class="cr-fix"><b>怎么改：</b>${esc(x.fix)}</div></div></label>`).join("")}</div>`
+        : `<p class="muted">审核员没有挑出要改的地方。</p>`}
+      <div class="row" style="margin-top:16px">${n
+        ? `<button class="btn primary" data-do="critic_redo">${ico("send")}把勾选的 ${n} 条派给 Claude 改</button><button class="btn" data-do="approve_edit">不改了，确认成片</button>`
+        : `<button class="btn primary" data-do="approve_edit">${ico("check")}确认成片，去写文案</button>`}
+        <button class="btn sm ghost" data-do="send_critic">再审一遍</button></div></div>`;
+}
+
 function platChecks(t) {
   return `<div class="row plats">${Object.entries(STATE.platforms).map(([k, n]) => `<label class="check"><input type="checkbox" data-plat="${k}" ${t.platforms.includes(k) ? "checked" : ""}> ${n}</label>`).join("")}</div>`;
 }
@@ -353,12 +377,16 @@ function filesHtml(t) {
 const FOLDERS = [["素材", "录下来的"], ["初剪", "剪到一半的"], ["成片", "最终成品"]];
 let fileTab = "";
 function filesBox(t) {
-  const tab = FOLDERS.some(([k]) => k === fileTab) ? fileTab : (FOLDERS.find(([k]) => (t.files[k] || []).length) || FOLDERS[0])[0];
+  const late = ["edit", "publish", "done"].includes(t.stage) && (t.files["成片"] || []).length;   // 剪完以后，先看成片
+  const tab = FOLDERS.some(([k]) => k === fileTab) ? fileTab : late ? "成片" : (FOLDERS.find(([k]) => (t.files[k] || []).length) || FOLDERS[0])[0];
   const fs = t.files[tab] || [];
+  const canPick = !!(t.edit_result || {}).final_file && ((t.stage === "edit" && t.status === "review") || t.stage === "publish"), cur = canPick ? finalRel(t) : "";
   return `<aside class="card fbox" aria-label="视频文件">
     <div class="fbox-head"><h2>视频文件</h2><button class="btn sm ghost" data-do="open" data-sub="${tab}">打开文件夹</button></div>
     <div class="seg" role="tablist">${FOLDERS.map(([k, tip]) => `<button role="tab" aria-selected="${k === tab}" class="${k === tab ? "on" : ""}" data-do="ftab" data-k="${k}" title="${tip}">${k}<span class="n">${(t.files[k] || []).length}</span></button>`).join("")}</div>
-    ${fs.length ? `<div class="flist">${fs.map((f) => `<button class="frow" data-do="openfile" data-rel="${esc(f.rel)}" title="点一下，用电脑打开 ${esc(f.name)}">${ico(f.kind === "video" ? "film" : "mic")}<b>${esc(f.name)}</b><span class="small muted">${fmtSize(f.size)}</span></button>`).join("")}</div>`
+    ${fs.length ? `<div class="flist">${fs.map((f) => `<div class="frow-w"><button class="frow" data-do="openfile" data-rel="${esc(f.rel)}" title="点一下，用电脑打开 ${esc(f.name)}">${ico(f.kind === "video" ? "film" : "mic")}<b>${esc(f.name)}</b><span class="small muted">${fmtSize(f.size)}</span></button>${
+        !canPick || tab !== "成片" || f.kind !== "video" ? "" : f.rel === cur ? `<span class="st ok" title="确认、审核、发布用的都是这一版">要发的</span>` : `<button class="btn sm ghost" data-do="set_final" data-rel="${esc(f.rel)}" title="改成发 ${esc(f.name)}">换成这版</button>`}</div>`).join("")}</div>
+      ${canPick && tab === "成片" && fs.filter((f) => f.kind === "video").length > 1 ? `<p class="small muted fbox-empty">标着「要发的」那一版会拿去发布。想换，点另一版后面的「换成这版」。</p>` : ""}`
       : `<p class="small muted fbox-empty">${{ 素材: "还没有。录好的视频、录屏放进「素材」文件夹，这里就会出现。", 初剪: "还没有。剪到一半想留一版，就存到「初剪」文件夹。", 成片: "还没有。剪好导出的最终视频会放在这里。" }[tab]}</p>`}
   </aside>`;
 }
@@ -483,6 +511,8 @@ function stageHtml(t) {
         <button class="btn" data-do="send_avatar">${ico("user")}用数字分身生成</button></div>
       <details class="fb"><summary>对剪辑有特别要求？（可以不写）</summary><textarea id="fb" rows="3" placeholder="比如：节奏快一点；字幕用大字；第三段我说了两遍，用第二遍"></textarea></details>
     </section>`;
+  if (st === "edit" && ss === "claude" && (t.critique || {}).job) return dispatchCard(t, "请审核员看成片", "复制下面这句话，粘贴到 Claude 的对话框里。它会请一个没参与剪辑的审核员把成片从头看一遍，意见会一条一条列在这里。审核员只提意见，不会动你的片子。") +
+      `<div class="row" style="margin-top:8px"><button class="btn sm ghost" data-do="cancel_critic">不等审核了，回到成片</button></div>`;
   if (st === "edit" && ss === "claude") return dispatchCard(t, "用 ChatCut 剪辑", "复制下面这句话，粘贴到 Claude 的对话框里。剪辑要几分钟到十几分钟，剪好的成片会出现在这里等你看。");
   if (st === "edit") { const r = t.edit_result || {}; return `<section class="card stage-card">
       <h2>成片剪好了，你看看</h2>
@@ -490,8 +520,8 @@ function stageHtml(t) {
         <div><div class="md">${md(r.summary || "Claude 没留说明。")}</div>
           <div class="row" style="margin-top:12px">${r.chatcut_url ? `<a class="btn sm" href="${esc(r.chatcut_url)}" target="_blank" rel="noopener">在 ChatCut 里打开 →</a>` : ""}
             <button class="btn sm" data-do="open" data-sub="成片">打开成片文件夹</button></div></div></div>
-      <div class="row" style="margin-top:16px"><button class="btn primary" data-do="approve_edit">${ico("check")}确认成片，去写文案</button></div>
-      ${fbBox("哪里要改？让 Claude 再剪", "比如：0:12 那句删掉；结尾太突然，加一句收尾；字幕挡脸了，往下放")}
+      ${criticBox(t)}
+      ${fbBox("自己有想改的地方？让 Claude 再剪", "比如：0:12 那句删掉；结尾太突然，加一句收尾；字幕挡脸了，往下放")}
     </section>`; }
   if (st === "publish" && ss === "claude" && !t.publish_go) return dispatchCard(t, "写各平台文案");
   if (st === "publish" && ss === "claude") return dispatchCard(t, "发布到各平台", "复制下面这句话，粘贴到 Claude。它会用你登录好的浏览器去发，每个平台点「发布」之前都会先问你一声。") +
@@ -500,6 +530,7 @@ function stageHtml(t) {
   if (st === "publish") return `<section class="card stage-card">
       <h2>文案写好了，你看看</h2>
       <p class="muted">可以直接在这里改字。确认后，Claude 会去各平台发布，每个平台点「发布」前还会再问你一次。</p>
+      ${finalRel(t) ? `<p class="small muted">要发的成片是 <b>${esc(finalRel(t).split("/").pop())}</b>。想换一版，在右上角「视频文件 → 成片」里点那一版后面的「换成这版」。</p>` : ""}
       ${copyForm(t)}
       <div class="row" style="margin-top:16px"><button class="btn primary" data-do="approve_publish">${ico("send")}确认文案，开始发布</button></div>
       ${fbBox("整体不满意？让 Claude 重写", "比如：小红书那条太像广告；标题再口语一点")}
@@ -631,6 +662,7 @@ function bindTopic() {
       return;
     }
     if (act === "ftab") { fileTab = b.dataset.k; return loadTopic(true); }
+    if (act === "set_final") { await topicAct("set_final", { rel: b.dataset.rel }); return toast("换好了，之后发的就是这一版"); }
     if (act === "openfile") { try { await api(`/api/topics/${t.id}/open`, { rel: b.dataset.rel }); toast("已经用电脑打开了"); } catch (err) { toast(err.message, 5000); } return; }
     if (act === "open") { try { await api(`/api/topics/${t.id}/open`, { sub: b.dataset.sub }); } catch (err) { toast(err.message); } return; }
     if (act === "toggle_edit") { if (editingScript) await save({ script: $("#scriptEdit").value }); editingScript = !editingScript; return loadTopic(true); }
@@ -645,6 +677,7 @@ function bindTopic() {
     }
     if (act === "approve_script") { const body = editingScript ? { script: $("#scriptEdit").value } : {}; editingScript = false; return topicAct("approve_script", body); }
     if (act === "approve_publish") return topicAct("approve_publish", { publish: readCopy() });
+    if (act === "critic_redo") return topicAct("redo_edit", { from_critic: true, feedback: fb });
     if (act === "redo") {
       if (!fb) return toast("先写一句想怎么改");
       return topicAct({ script: "send_script", edit: "redo_edit", publish: "redo_copy" }[t.stage], { feedback: fb });
@@ -655,6 +688,7 @@ function bindTopic() {
     if (act === "mark_done" && !confirm("确定各平台都发完了？")) return;
     topicAct(act, { feedback: fb });
   };
+  $$("[data-critic]").forEach((c) => { c.onchange = () => topicAct("critic_pick", { id: +c.dataset.critic, on: c.checked }); });
   const drop = $("#drop");
   if (drop) {
     const pick = $("#pick");
@@ -734,10 +768,13 @@ function renderSettings() {
       <div class="seg" id="xLang" style="margin-top:8px">${[["zh", "中文"], ["en", "英文"], ["zh+en", "中文 + 一句英文"]].map(([v, t]) => `<button data-v="${v}" class="${s.x_lang === v ? "on" : ""}">${t}</button>`).join("")}</div>
     </div>
     <div class="card stage-card" id="memCard" style="margin-top:20px">
-      <h2>我的风格和经验本</h2>
-      <p class="muted">这两段话会附在每一张派给 Claude 的单子上，所以它每次都记得，不用你重复说。</p>
+      <h2>我的风格、发布习惯和经验本</h2>
+      <p class="muted">这几段话会附在派给 Claude 的单子上，所以它每次都记得，不用你重复说。</p>
       <div class="field"><label for="styleNotes">我的风格</label>
         <textarea id="styleNotes" rows="5" placeholder="比如：我是做 AI 工具分享的，讲给刚入门的上班族听。说话直接、不端着、爱举自己的例子。开头不自我介绍。字幕用大号白字黄色强调，不要花哨转场。每条 60–90 秒。">${esc(s.style_notes)}</textarea></div>
+      <div class="field"><label for="pubPrefs">发布习惯</label>
+        <textarea id="pubPrefs" rows="4" placeholder="比如：定时发，北京时间早上 8 点。带上位置，不放合集。勾原创声明。数字人的片子勾「AI 生成」。封面用平台推荐的 AI 封面，横竖都要挑。">${esc(s.publish_prefs)}</textarea>
+        <div class="hint">写在这里的，Claude 发布时照做、不再一条条问你。点「发布」之前它还是会跟你确认一次。</div></div>
       <div class="field"><label for="lessons">经验本</label>
         <textarea id="lessons" rows="6" placeholder="Claude 每做完一条会把值得记住的教训写在这里，一行一条。你也可以自己加、自己删。">${esc(s.lessons)}</textarea>
         <div class="hint">最多保留最近 40 条。</div></div>
@@ -770,7 +807,7 @@ function renderSettings() {
   };
   addMics();
   $("#memSave").onclick = async () => {
-    try { await api("/api/settings", { style_notes: $("#styleNotes").value, lessons: $("#lessons").value }); await refresh(); toast("保存好了，下一张单就会带上"); }
+    try { await api("/api/settings", { style_notes: $("#styleNotes").value, publish_prefs: $("#pubPrefs").value, lessons: $("#lessons").value }); await refresh(); toast("保存好了，下一张单就会带上"); }
     catch (err) { toast(err.message); }
   };
   $("#xLang").onclick = async (e) => { const b = e.target.closest("button"); if (!b) return; await api("/api/settings", { x_lang: b.dataset.v }); await refresh(); renderSettings(); };

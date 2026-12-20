@@ -111,7 +111,7 @@ with _demo.Server(PORT, demo), sync_playwright() as p:
     check("说到一半就点下一步，话也保存了", t["stage"] == "script" and "月底再算" in t["interview"][3]["a"], str(t["interview"][3]))
     page.goto(f"http://127.0.0.1:{PORT}/#/settings")
     page.wait_for_selector("#memCard .mic")
-    check("设置页的风格和经验本也能语音输入", page.locator("#memCard .mic").count() == 2)
+    check("设置页的风格、发布习惯和经验本也能语音输入", page.locator("#memCard .mic").count() == 3)
     browser.close()
 
 print()

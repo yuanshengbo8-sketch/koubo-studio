@@ -147,10 +147,46 @@ def act(t, action, b):
             raise Refused("素材文件夹里还没有视频。把录好的视频拖进来，或者直接拷到素材文件夹里")
         db.update(tid, stage="edit", status="claude", feedback=note, problem="")
         db.log(tid, "me", f"素材到齐（{len(files(t)[RAW])} 个文件），派给 Claude 用 ChatCut 剪辑")
+    elif action == "send_critic":           # 成片剪好了：请一个没参与剪辑的审核员看一遍、提意见（只提意见，不动片子）
+        need("edit", "review")
+        if not (t["edit_result"] or {}).get("final_file"):
+            raise Refused("还没有成片，先让 Claude 剪出来")
+        db.update(tid, status="claude", critique={"job": True}, feedback=note, problem="")
+        db.log(tid, "me", "请审核员看一遍成片、提意见")
+    elif action == "cancel_critic":
+        need("edit", "claude", "problem")
+        if not (t["critique"] or {}).get("job"):
+            raise Refused("现在没有在等审核")
+        db.update(tid, status="review", critique={}, problem="")
+        db.log(tid, "me", "不等审核了")
+    elif action == "critic_pick":           # 勾选 / 取消一条审核意见（勾上的才会派给 Claude 改）
+        need("edit", "review")
+        cr = dict(t["critique"] or {})
+        cr["items"] = [dict(x, pick=bool(b.get("on"))) if x["id"] == b.get("id") else x for x in cr.get("items") or []]
+        db.update(tid, critique=cr)
     elif action == "redo_edit":
         need("edit", "review", "problem")
-        db.update(tid, status="claude", feedback=note, problem="")
-        db.log(tid, "me", f"让 Claude 改剪辑：{note or '（没写意见）'}")
+        cr = t["critique"] or {}
+        if b.get("from_critic"):            # 把勾选的审核意见派给 Claude 改
+            picked = [x for x in cr.get("items") or [] if x.get("pick")]
+            if not picked and not note:
+                raise Refused("先勾上想改的意见，或者自己写一句想怎么改")
+            lines = [f"{i}. " + (f"[{x['at']}] " if x.get("at") else "") + f"{x['problem']} → {x['fix']}" for i, x in enumerate(picked, 1)]
+            note = ("审核员提的意见里，我勾了这几条要改（没勾的不要动）：\n" + "\n".join(lines) if lines else "") + (f"\n\n我自己补充：{note}" if note and lines else note if not lines else "")
+            db.log(tid, "me", f"按审核意见让 Claude 改剪辑：{len(picked)} 条" + ("，另有补充" if b.get("feedback") else ""))
+        else:
+            db.log(tid, "me", f"让 Claude 改剪辑：{note or '（没写意见）'}")
+        db.update(tid, status="claude", feedback=note[:5000], problem="", critique=dict(cr, job=False))
+    elif action == "set_final":             # 成片文件夹里有好几版：我指定发哪一版
+        if st not in ("edit", "publish") or (st == "edit" and ss != "review") or not t["edit_result"]:
+            raise Refused("成片确认之前、或者已经发完之后，换不了版本。刷新一下页面看看")
+        f = resolve_media(t, str(b.get("rel") or ""))
+        if not f or f.parent.name != FINAL or f.suffix.lower() not in VIDEO_EXT:
+            raise Refused("只能选「成片」文件夹里的视频。刷新一下页面再试")
+        new = str(folder(t) / FINAL / f.name)
+        if new != t["edit_result"].get("final_file"):
+            db.update(tid, edit_result=dict(t["edit_result"], final_file=new), **({"critique": {}} if st == "edit" else {}))
+            db.log(tid, "me", f"要发的成片换成了 {f.name}")
     elif action == "approve_edit":
         need("edit", "review")
         db.update(tid, stage="publish", status="claude", publish_go=0, feedback="")
@@ -192,6 +228,7 @@ def act(t, action, b):
 
 LETTERS = "ABCD"
 SKIP = -1      # pick 的特殊值：这一段用户不要
+CRITIC_LEVELS = {"must": "建议必改", "should": "值得改", "nice": "可改可不改"}     # 审核意见的轻重
 CTA_WORDS = {"点赞": "赞", "收藏": "收藏|藏起来|存下来", "评论": "评论|留言", "进群": "群"}   # 互动引导里必须出现的四个动作
 
 
@@ -309,7 +346,7 @@ def claude(t, kind, b):
 
     if kind == "start":
         job = t.get("recap_job") if st == "done" else ""
-        db.log(tid, "claude", f"接单了：{'复盘 · ' + RECAP_JOBS[job] if job else STAGE_NAMES[st]}")
+        db.log(tid, "claude", f"接单了：{'复盘 · ' + RECAP_JOBS[job] if job else '审核成片' if is_critic(t) else STAGE_NAMES[st]}")
         return db.get(tid)
     if kind == "note":
         db.log(tid, "claude", str(b.get("text") or "")[:2000])
@@ -385,14 +422,38 @@ def claude(t, kind, b):
         db.update(tid, status="review", problem="")
         db.log(tid, "claude", f"数字分身视频生成好了：{Path(f).name}。{str(b.get('summary') or '')[:500]}")
         return db.get(tid)
+    if kind == "critique":
+        need("edit")
+        if not (t["critique"] or {}).get("job"):
+            raise Refused("现在派给你的是剪辑，不是审核。重新读一次任务说明")
+        raw = b.get("items")
+        if not isinstance(raw, list) or len(raw) > 10:
+            raise Refused("items 要是一个列表，最多 10 条：挑最值得改的，不要凑数")
+        items = []
+        for i, x in enumerate(raw):
+            x = x if isinstance(x, dict) else {}
+            prob, fix = str(x.get("problem") or "").strip()[:500], str(x.get("fix") or "").strip()[:500]
+            if not prob or not fix:
+                raise Refused(f"第 {i + 1} 条缺内容：每条都要有 problem（哪里不好、观众会怎么感觉）和 fix（具体怎么改）")
+            lv = x.get("level") if x.get("level") in CRITIC_LEVELS else "should"
+            items.append({"id": i + 1, "at": str(x.get("at") or "").strip()[:20], "level": lv, "problem": prob, "fix": fix, "pick": lv == "must"})
+        verdict = str(b.get("verdict") or "").strip()[:1000]
+        if not verdict:
+            raise Refused("verdict 不能为空：用一两句话说这条片子现在能不能发、最该改的是什么")
+        good = [str(g).strip()[:200] for g in (b.get("good") or []) if str(g).strip()][:5] if isinstance(b.get("good"), list) else []
+        db.update(tid, critique={"job": False, "verdict": verdict, "good": good, "items": items, "at": time.time()}, status="review", problem="")
+        db.log(tid, "claude", f"审核员看完了：提了 {len(items)} 条意见" if items else "审核员看完了：没有要改的")
+        return db.get(tid)
     if kind == "edit":
         need("edit")
+        if (t["critique"] or {}).get("job"):
+            raise Refused("现在派给你的是审核：只提意见，不要动片子。交 critique，不是 edit")
         final = str(b.get("final_file") or "").strip()
         if not final or not Path(final).is_file():
             raise Refused(f"final_file 找不到：请把成片导出到 {folder(t) / FINAL} 里，再把完整路径填进来")
         res = {"final_file": final, "chatcut_url": str(b.get("chatcut_url") or ""),
                "summary": str(b.get("summary") or "")[:5000], "at": time.time()}
-        db.update(tid, edit_result=res, status="review", problem="")
+        db.update(tid, edit_result=res, status="review", problem="", critique={})     # 新的一版还没人审过
         db.log(tid, "claude", "剪好了，成片等你确认")
         return db.get(tid)
     if kind == "copy":
@@ -441,7 +502,7 @@ def claude(t, kind, b):
         if done:
             db.log(tid, "app", "所有平台都发完了")
         return db.get(tid)
-    raise Refused("未知操作：可以用 start / note / problem / questions / script / avatar / edit / copy / published / stats / comments / replied")
+    raise Refused("未知操作：可以用 start / note / problem / questions / script / avatar / edit / critique / copy / published / stats / comments / replied")
 
 
 # ---------------------------------------------------------------- 发布之后：复盘（看数据、回评论）
@@ -716,11 +777,25 @@ LESSON_HELP = """
 """
 
 
+def newer_finals(t):
+    """成片文件夹里，比登记的那一版更新的视频（用户可能在工作台外面又改了一版）。"""
+    cur = Path((t["edit_result"] or {}).get("final_file") or "")
+    vids = [f for f in files(t)[FINAL] if f["kind"] == "video"]
+    mine = next((f for f in vids if f["name"] == cur.name), None)
+    return [f["name"] for f in vids if mine and f["mtime"] > mine["mtime"] + 1]
+
+
 # ---------------------------------------------------------------- 派单说明（给 Claude 读的）
+def is_critic(t):
+    """现在派给 Claude 的活是不是「审核成片」。"""
+    return t["stage"] == "edit" and bool((t.get("critique") or {}).get("job"))
+
+
 def instruction(t, base):
     """一句话，用户复制后粘贴给 Claude。"""
     job = t.get("recap_job") if t["stage"] == "done" else ""
-    return (f"请接一下口播工作台的单：选题 #{t['id']}「{t['title']}」（{'复盘：' + RECAP_JOBS[job] if job else STAGE_NAMES[t['stage']]}）。"
+    name = '复盘：' + RECAP_JOBS[job] if job else "审核成片" if is_critic(t) else STAGE_NAMES[t['stage']]
+    return (f"请接一下口播工作台的单：选题 #{t['id']}「{t['title']}」（{name}）。"
             f"先读 {base}/api/claude/task/{t['id']} 拿到完整说明，照着做，做完按说明交回工作台。")
 
 
@@ -913,6 +988,63 @@ def task_text(t, base):
 5. 交回：`avatar`，body 是 `{{"file": "<视频完整路径>", "summary": "<用了哪个分身、哪个声音、时长、花了多少积分>"}}`
 """ + _post_help(base, tid)
 
+    if st == "edit" and is_critic(t):
+        r = t["edit_result"] or {}
+        return head + fb + prob + f"""
+## 你这次的角色：审核员
+
+成片已经剪好了。用户想在发出去之前，请一个**没参与剪辑的人**看一遍，说说还能在哪里更好。
+**你只提意见，不要动片子**：不打开 ChatCut 改东西、不重新导出。改不改、改哪几条，由用户在工作台里勾选。
+
+**如果这条片子就是你在这个对话里剪的**：不要自己审。开一个全新的子代理（它没看过剪辑过程），把下面的成片路径、脚本和「怎么看」「看什么」原样交给它，让它出意见，你只负责核对格式后交回。自己审自己剪的东西，看到的都是「我本来想做成什么样」，不是观众实际看到的。
+
+## 成片
+
+{r.get('final_file', '')}
+
+剪辑的人留的说明（只当背景，不要被它带着走）：
+
+{r.get('summary') or '（没留）'}
+
+## 拍剪脚本（用户确认过的，片子应该讲的内容）
+
+{t['script']}
+
+## 怎么看
+
+像一个刷到这条视频的陌生人那样看，不是像剪辑师那样看。
+
+1. 画面：用 ffmpeg 抽帧。前 3 秒每 0.5 秒一张，之后每 2 秒一张，拼成几张拼图逐张看；看到可疑的地方再单独抽那一秒的原尺寸画面
+2. 声音：用 ffmpeg 的 loudnorm 和 volumedetect 量整体响度、有没有爆音；你听不到声音的部分要在意见里老实写「这一点我听不了，请你自己听」，不要假装听过
+3. 字幕和口播对不对得上：对照上面的脚本看画面里的字
+
+## 看什么（按这个顺序，前面的更重要）
+
+1. **开头 3 秒**：不认识博主的人，第一眼能不能看懂这条在讲什么、跟自己有什么关系？有没有理由不划走？
+2. **节奏**：有没有哪一段画面超过 5 秒没变化、信息在原地打转？哪里可以更快，哪里太赶观众跟不上？
+3. **画面有没有在帮忙讲**：图解、截图、动画和正在说的话对不对得上？手机上字看不看得清（小于 30 像素的正文、挤在一起的字）？
+4. **字幕**：错字、和口播不一致、断句别扭、挡脸、压在平台按钮和文案区上（竖屏右侧和底部约四分之一）
+5. **声音**：人声和背景音乐的比例、音效是不是太多太吵、结尾有没有戛然而止
+6. **结尾和互动引导**：点赞、收藏、评论、进群说清楚了没有，画面上有没有对应的提示
+7. **风险**：有没有没有依据的数字、可能被平台判违规的说法或画面、拿不准版权的素材
+
+## 意见怎么写
+
+- 最多 10 条，**按重要程度排**，挑真正值得改的，不要凑数。片子没问题就少写，一条没有也可以
+- 每条都要具体到**哪一秒、观众会怎么感觉、具体怎么改**。「节奏可以再紧凑一些」这种话不算意见；「0:17–0:24 英文条款截图停了 7 秒，手机上字太小读不了，建议只留高亮的那一句放大到占屏幕宽度」才算
+- 改法要是剪辑里做得到的（调字幕、换画面、删一段、调音量）。需要重录才能改的，明说「这条要重录才能改」
+- 分轻重：`must` 不改会明显影响效果或有风险；`should` 改了会更好；`nice` 可改可不改
+- 另外写 1–3 条做得好的地方（`good`），让用户知道哪些别动
+
+## 交回
+
+`critique`，body 是：
+
+    {{"verdict": "一两句话：现在这样能不能发、最该改的是什么",
+      "good": ["做得好、别动的地方"],
+      "items": [{{"at": "0:17–0:24", "level": "must", "problem": "哪里不好、观众会怎么感觉", "fix": "具体怎么改"}}]}}
+""" + _post_help(base, tid)
+
     if st == "edit":
         fs = files(t)
         raw = "\n".join(f"- {f['path']}（{f['size'] / 1024 ** 2:.0f} MB）" for f in fs[RAW]) or "- （没有文件！先 problem 告诉用户）"
@@ -945,6 +1077,13 @@ ChatCut 没登录、导入失败、导出失败这类事，不要绕过去，发
     if st == "publish":
         names = "、".join(config.PLATFORMS[p] for p in t["platforms"])
         final = (t["edit_result"] or {}).get("final_file", "")
+        newer = newer_finals(t)
+        if newer:
+            final += ("\n\n**注意**：成片文件夹里还有比它更新的视频：" + "、".join(newer)
+                      + "。动手之前先在对话里问用户发哪一版；要换的话请用户在工作台右上角「视频文件 → 成片」里点那一版后面的「换成这版」，再重新读这份说明。")
+        prefs = (s.get("publish_prefs") or "").strip()
+        prefs_text = (f"\n## 用户的发布习惯（已经定好的，照做，这些不用再问）\n\n{prefs}\n" if prefs else
+                      "\n## 用户的发布习惯\n\n（还没写。这次问到的答案，发完后提醒用户可以写进「设置 → 发布习惯」，下次就不用再答。）\n")
         if not t["publish_go"]:
             lang = {"zh": "中文", "en": "英文", "zh+en": "中文为主，末尾附一句英文"}.get(s.get("x_lang"), "中文")
             prev = ""
@@ -972,12 +1111,12 @@ ChatCut 没登录、导入失败、导出失败这类事，不要绕过去，发
 上一版文案里已经有、用户也没提意见的平台，原样带回，不要改；已经发布的平台也原样带回。
 
 交回：`copy`，body 是
-`{{"platforms": {{"douyin": {{"title": "", "body": "", "tags": "#a #b"}}, "xiaohongshu": {{...}}, "shipinhao": {{...}}, "x": {{...}}}}}}`
+`{{"platforms": {{"douyin": {{"title": "", "body": "", "tags": "#a #b"}}, "xiaohongshu": {{...}}, "shipinhao": {{...}}, "x": {{...}}}}`
 （只写上面列出的平台。）用户确认后会再派一次单，让你去发布。
 """ + _post_help(base, tid)
         import json
         left = [p for p in t["platforms"] if not (t["publish"].get(p) or {}).get("published_at")]
-        return head + prob + f"""
+        return head + prob + prefs_text + f"""
 ## 成片
 
 {final}
@@ -999,15 +1138,26 @@ ChatCut 没登录、导入失败、导出失败这类事，不要绕过去，发
 
 **第一步，先查登录，再动手上传**：把上面要发的平台后台挨个打开，只看登没登录，别的都先不做。哪几个没登录（要扫码、要密码、要验证），一次列给用户，请用户都登好；等用户回一句「好了」，再确认一遍都进得去，然后才开始上传。不要传到一半才发现下一个平台没登录。
 
-第二步，每个平台：上传成片 → 填标题、正文、标签 → 过一遍下面的发布设置 → **点「发布」之前，在对话里跟用户说一声要发哪个平台、等用户回「好」再点**。
+第二步，把要问的事**一次问完**：对照上面「用户的发布习惯」和下面的发布设置，习惯里写了的照做、不要再问；没写到又拿不准的，攒成一条消息一次问用户，不要传一个平台问一次。
 
-发布设置（平台有这一项才做；拿不准就问用户，不要硬选）：
-- 封面：用成片文件夹里的封面图；没有就先问用户要不要做一张
+第三步，每个平台：上传成片 → 填标题、正文、标签 → 弄好封面 → 过一遍发布设置。**先都只填好、不点发布。**
+
+上传成片：
+- 传的必须是上面「成片」那个原文件，不要为了好传去压小、转码
+- 浏览器工具的文件上传有大小上限（约 10 MB），成片一般超了。可行的办法：在本机起一个只听 127.0.0.1 的临时文件服务（带跨域头），在平台页面里把文件取下来放进它的上传框；页面不让连本机的（比如 X），把文件切成 10 MB 以内的小块分次送进页面、在页面里拼回去，核对大小和 SHA-256 和原文件一致再交给上传框。发完把临时服务关掉
+- 传完看一眼页面上显示的时长、画面比例对不对
+
+发布设置（平台有这一项才做；习惯里没写、又拿不准的才问）：
+- 封面：成片文件夹里有封面图就用它；没有就按用户的习惯来（比如用平台推荐的 AI 封面）。竖封面、横封面是分开的两张，都要看一眼：平台自动裁出来的横封面常常把标题和脸裁掉，要单独挑。**封面在点发布之前弄好**，定时发布的作品之后不一定改得了
 - 章节：能自动生成就用，生成失败就按脚本手动加
-- 位置、合集：问用户要不要加、加哪个
-- 官方活动、关联热点：只选和内容对得上的，没有合适的就不选，并告诉用户
-- 声明：内容是 AI 生成的要选上「AI 生成」；「原创声明」要同意平台协议，先问用户
-- 发布时间：问用户是立即发还是定时。定时要核对时区：有的平台按电脑时间算，有的按北京时间算（小红书、视频号写着北京时间），填完跟用户说清楚实际是北京时间几点
+- 话题标签：打完字要从下拉列表里选中才算数（变成能点的蓝字）；位置要用中文地名搜
+- 位置、合集、官方活动、关联热点：只选和内容对得上的，没有合适的就不选，并告诉用户
+- 声明：内容是 AI 生成的（数字人、AI 配音、AI 画面）要选上「AI 生成」；「原创声明」要同意平台协议，用户没说过同意就先问
+- 发布时间：立即发还是定时。**定时一定要核对时区，以页面上写的为准**。已知的情况：小红书的时间框是北京时间；抖音、视频号、X 按这台电脑的当地时间填。电脑不在北京时间的话要换算，换算完在对话里写清楚「页面上填的是几点 = 北京时间几点」
+
+第四步，**点「发布」之前在对话里再问用户一次**：把每个平台要发的版本、封面、几点发（北京时间）列成一张小清单，等用户回「好」再点。可以一次问完所有平台，但用户没点头的平台不能点。这一步不能省，习惯里写了「不用问」也要问。
+
+第五步，点完去各平台的作品列表（定时的看定时 / 草稿列表）核对：作品在不在、状态对不对、定时的时间对不对。核对过了才算发完。
 
 - 发完一个平台就交一次：`published`，body 是 `{{"platform": "douyin", "url": "<作品链接，拿不到就留空>"}}`。是定时发布的，再带上 `"live_at": <实际会发出去的时间，Unix 秒>`，工作台靠它算什么时候提醒用户看数据
 - 没登录、要验证码、要人脸、上传失败：发 `problem`，请用户处理，不要自己去输密码或验证码

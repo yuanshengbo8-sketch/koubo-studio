@@ -18,6 +18,7 @@ DEFAULTS = {
     "media_confirmed": False, # 用户在新手引导里确认过存放位置
     "x_lang": "zh+en",        # X 文案语言：zh / en / zh+en
     "default_platforms": "douyin,xiaohongshu,shipinhao,x",
+    "publish_prefs": "",   # 发布习惯：定时几点、带不带位置、声明怎么选……写一次，每张发布单都带上
     "style_notes": "",        # 我的风格：我是谁、讲给谁听、说话的感觉、字幕和包装的喜好（每张单都会带上）
     "lessons": "",            # 经验本：Claude 每次复盘记下的教训，一行一条（每张单都会带上）
 }
